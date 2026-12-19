@@ -1,0 +1,8 @@
+name = "lit-api"
+main = "index.js"
+compatibility_date = "2025-12-01"
+account_id = "7f16ed0396f3b74f83309fe168cb4832"
+
+[[kv_namespaces]]
+binding = "RELEASES_KV"
+id = "3a57f6de64cb426b83451030033771e5"

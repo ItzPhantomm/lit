@@ -1,0 +1,25 @@
+[
+  {
+    "version": "1.1.0",
+    "date": "2026-12-19",
+    "title": "Meta, Credits, Auto-Updater & CV2",
+    "changes": [
+      "Hardcoded binary-verified branding & owner ID (core/brand.py)",
+      "Added /credit, /invite (dynamic bot client ID), and /changelog CV2 menu",
+      "Added Update API (aiohttp.web) with auto-semver & required changelog",
+      "Added smart sequential auto-updater with atomic backups",
+      "Added /crypto, /media (live CV2 downloader & imglookup), /troll, and /game (mines, ttt, rps)"
+    ]
+  },
+  {
+    "version": "1.0.0",
+    "date": "2026-12-17",
+    "title": "Initial Release",
+    "changes": [
+      "User-Installable & Guild-Installable Discord app (discord.py 2.7+)",
+      "Core modules: /util, /fun, /act (anime GIFs), /ai, /osint, /vault & context menus",
+      "Async SQLite storage (WAL) with pooled aiohttp client",
+      "TrueColor gradient YLEMN startup banner & live telemetry card"
+    ]
+  }
+]
