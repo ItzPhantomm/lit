@@ -24,7 +24,7 @@ async def test_command_tree_user_install_compliance():
         cmds = bot.tree.get_commands()
         # Discord global limit: <= 100 slash commands, <= 5 user, <= 5 message context menus
         assert len(cmds) <= 100
-        assert len(cmds) >= 32  # 16 groups + 6 standalone + 10 context menus = 32
+        assert len(cmds) >= 34  # 16 groups + 8 standalone + 10 context menus = 34
 
         for cmd in cmds:
             payload = cmd.to_dict(bot.tree)

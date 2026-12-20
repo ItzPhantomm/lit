@@ -39,6 +39,7 @@ HANDLERS = (
     "handlers.vault",
     "handlers.account",
     "handlers.feedback",
+    "handlers.help",
     "handlers.meta",
     "handlers.context",
 )
