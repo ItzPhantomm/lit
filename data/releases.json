@@ -1,5 +1,18 @@
 [
   {
+    "version": "1.5.0",
+    "date": "2026-12-20",
+    "title": "Meme Lab, Economy, Last.fm, Repost & Tools",
+    "changes": [
+      "Added /meme studio (live effect switcher), spin/triggered GIFs, caption & fake Discord message modal",
+      "Added cross-server /eco (wallet, daily streak, work, gamble, Mines wagering, pay, shop & leaderboard)",
+      "Added /fm (Last.fm link, now playing with lyrics, top lists & 3x3 album collage) plus /repost",
+      "Added /tools (OCR, hash, uuid, secure passgen modal, morse, binary, AniList, Wikipedia & Steam)",
+      "Added 5 new right-click context menus (Mock Text, Avatar, Banner, Ship, Hug) — hitting Discord's full 10-menu cap",
+      "Added interactive /aboutme (users, servers & members), mobile online indicator & /suggest + /feedback review panel"
+    ]
+  },
+  {
     "version": "1.4.0",
     "date": "2026-12-20",
     "title": "Voice music, synced lyrics, audio FX & welcome DMs",

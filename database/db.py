@@ -91,6 +91,29 @@ CREATE TABLE IF NOT EXISTS feedback_items (
     message_id INTEGER,
     created_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS eco_wallets (
+    user_id INTEGER PRIMARY KEY,
+    balance INTEGER NOT NULL DEFAULT 250,
+    bank INTEGER NOT NULL DEFAULT 0,
+    last_daily INTEGER NOT NULL DEFAULT 0,
+    last_work INTEGER NOT NULL DEFAULT 0,
+    streak INTEGER NOT NULL DEFAULT 0,
+    badge TEXT
+);
+
+CREATE TABLE IF NOT EXISTS eco_inventory (
+    user_id INTEGER NOT NULL,
+    item_id TEXT NOT NULL,
+    bought_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, item_id)
+);
+
+CREATE TABLE IF NOT EXISTS lastfm_links (
+    user_id INTEGER PRIMARY KEY,
+    username TEXT NOT NULL,
+    linked_at INTEGER NOT NULL
+);
 """
 
 
@@ -421,3 +444,142 @@ class Database:
             (status, note, item_id),
         )
         await self.conn.commit()
+
+    # --- Economy ---
+
+    async def ensure_wallet(self, user_id: int) -> aiosqlite.Row:
+        await self.conn.execute(
+            "INSERT OR IGNORE INTO eco_wallets (user_id, balance) VALUES (?, 250)",
+            (user_id,),
+        )
+        await self.conn.commit()
+        async with self.conn.execute(
+            "SELECT * FROM eco_wallets WHERE user_id = ?", (user_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        assert row is not None
+        return row
+
+    async def add_balance(self, user_id: int, delta: int) -> int:
+        await self.ensure_wallet(user_id)
+        await self.conn.execute(
+            "UPDATE eco_wallets SET balance = MAX(0, balance + ?) WHERE user_id = ?",
+            (delta, user_id),
+        )
+        await self.conn.commit()
+        row = await self.ensure_wallet(user_id)
+        return int(row["balance"])
+
+    async def transfer_balance(self, sender_id: int, target_id: int, amount: int) -> bool:
+        if amount <= 0:
+            return False
+        s_row = await self.ensure_wallet(sender_id)
+        if int(s_row["balance"]) < amount:
+            return False
+        await self.ensure_wallet(target_id)
+        await self.conn.execute(
+            "UPDATE eco_wallets SET balance = balance - ? WHERE user_id = ?",
+            (amount, sender_id),
+        )
+        await self.conn.execute(
+            "UPDATE eco_wallets SET balance = balance + ? WHERE user_id = ?",
+            (amount, target_id),
+        )
+        await self.conn.commit()
+        return True
+
+    async def set_wallet_claim(
+        self, user_id: int, field: str, timestamp: int, delta: int, streak: int | None = None
+    ) -> int:
+        if field not in ("last_daily", "last_work"):
+            raise ValueError("Invalid claim field")
+        await self.ensure_wallet(user_id)
+        if streak is not None:
+            await self.conn.execute(
+                f"UPDATE eco_wallets SET balance = balance + ?, {field} = ?, streak = ? WHERE user_id = ?",
+                (delta, timestamp, streak, user_id),
+            )
+        else:
+            await self.conn.execute(
+                f"UPDATE eco_wallets SET balance = balance + ?, {field} = ? WHERE user_id = ?",
+                (delta, timestamp, user_id),
+            )
+        await self.conn.commit()
+        row = await self.ensure_wallet(user_id)
+        return int(row["balance"])
+
+    async def top_wallets(self, limit: int = 10) -> list[aiosqlite.Row]:
+        async with self.conn.execute(
+            "SELECT user_id, balance, bank, badge FROM eco_wallets ORDER BY (balance + bank) DESC LIMIT ?",
+            (limit,),
+        ) as cur:
+            return list(await cur.fetchall())
+
+    async def buy_item(self, user_id: int, item_id: str, price: int, equip_badge: str | None = None) -> bool:
+        row = await self.ensure_wallet(user_id)
+        if int(row["balance"]) < price:
+            return False
+        async with self.conn.execute(
+            "SELECT 1 FROM eco_inventory WHERE user_id = ? AND item_id = ?",
+            (user_id, item_id),
+        ) as cur:
+            if await cur.fetchone():
+                return False
+        await self.conn.execute(
+            "INSERT INTO eco_inventory (user_id, item_id, bought_at) VALUES (?, ?, ?)",
+            (user_id, item_id, int(time.time())),
+        )
+        if equip_badge:
+            await self.conn.execute(
+                "UPDATE eco_wallets SET balance = balance - ?, badge = ? WHERE user_id = ?",
+                (price, equip_badge, user_id),
+            )
+        else:
+            await self.conn.execute(
+                "UPDATE eco_wallets SET balance = balance - ? WHERE user_id = ?",
+                (price, user_id),
+            )
+        await self.conn.commit()
+        return True
+
+    async def list_inventory(self, user_id: int) -> list[str]:
+        async with self.conn.execute(
+            "SELECT item_id FROM eco_inventory WHERE user_id = ? ORDER BY bought_at ASC",
+            (user_id,),
+        ) as cur:
+            return [str(r["item_id"]) for r in await cur.fetchall()]
+
+    async def set_badge(self, user_id: int, badge: str | None) -> None:
+        await self.ensure_wallet(user_id)
+        await self.conn.execute(
+            "UPDATE eco_wallets SET badge = ? WHERE user_id = ?",
+            (badge, user_id),
+        )
+        await self.conn.commit()
+
+    # --- Last.fm ---
+
+    async def set_lastfm(self, user_id: int, username: str) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO lastfm_links (user_id, username, linked_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                username = excluded.username,
+                linked_at = excluded.linked_at
+            """,
+            (user_id, username.strip(), int(time.time())),
+        )
+        await self.conn.commit()
+
+    async def get_lastfm(self, user_id: int) -> str | None:
+        async with self.conn.execute(
+            "SELECT username FROM lastfm_links WHERE user_id = ?", (user_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        return str(row["username"]) if row else None
+
+    async def delete_lastfm(self, user_id: int) -> bool:
+        cur = await self.conn.execute("DELETE FROM lastfm_links WHERE user_id = ?", (user_id,))
+        await self.conn.commit()
+        return cur.rowcount > 0
