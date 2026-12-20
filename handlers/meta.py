@@ -109,9 +109,19 @@ class _ChangelogView(discord.ui.LayoutView):
 
 
 class _AboutMeView(discord.ui.LayoutView):
-    def __init__(self, bot: LitBot) -> None:
+    def __init__(
+        self,
+        bot: LitBot,
+        *,
+        user_installs: int = 0,
+        server_count: int = 0,
+        member_count: int = 0,
+    ) -> None:
         super().__init__(timeout=180)
         self.bot = bot
+        self.user_installs = user_installs
+        self.server_count = server_count
+        self.member_count = member_count
         self.tab = "overview"  # overview | features | system
         self._build()
 
@@ -145,8 +155,8 @@ class _AboutMeView(discord.ui.LayoutView):
                 f"DMs, group chats, and servers.\n\n"
                 f"**Developer:** [{OWNER_NAME}]({PROFILE_URL}) (`{OWNER_ID}`)\n"
                 f"**Version:** `v{ver}`  ·  **Integrity:** `{'✓ verified' if verified else '✗ mismatch'}`\n"
-                f"**Uptime:** `{self._uptime()}`  ·  **Ping:** `{lat}ms`\n"
-                f"**Servers:** `{len(self.bot.guilds)}`  ·  **Commands:** `{self.bot.synced_count} global`"
+                f"**Uptime:** `{self._uptime()}`  ·  **Ping:** `{lat}ms`  ·  **Commands:** `{self.bot.synced_count}`\n"
+                f"**Users:** `{self.user_installs:,}`  ·  **Servers:** `{self.server_count:,}`  ·  **Members:** `{self.member_count:,}`"
             )
         elif self.tab == "features":
             body = (
@@ -240,7 +250,23 @@ class MetaCog(commands.Cog):
     @app_commands.allowed_installs(guilds=True, users=True)
     @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
     async def aboutme(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_message(view=_AboutMeView(self.bot))
+        user_installs = 0
+        server_count = len(self.bot.guilds)
+        member_count = sum(g.member_count or 0 for g in self.bot.guilds)
+        try:
+            info = await self.bot.application_info()
+            user_installs = info.approximate_user_install_count or 0
+            server_count = max(server_count, info.approximate_guild_count or 0)
+        except discord.HTTPException:
+            pass
+        await interaction.response.send_message(
+            view=_AboutMeView(
+                self.bot,
+                user_installs=user_installs,
+                server_count=server_count,
+                member_count=member_count,
+            )
+        )
 
     @app_commands.command(name="credit", description="Show the developer and binary integrity of lit")
     @app_commands.allowed_installs(guilds=True, users=True)
