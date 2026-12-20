@@ -487,8 +487,33 @@ class _GuildMusicSession:
                 return
             self.bot.loop.create_task(self._on_track_end())
 
+        conn = getattr(self.vc, "_connection", None)
+        if getattr(conn, "dave_protocol_version", 0) > 0 and not getattr(conn, "can_encrypt", False):
+            for _ in range(20):
+                await asyncio.sleep(0.1)
+                if getattr(conn, "can_encrypt", False) or not self.vc or not self.vc.is_connected():
+                    break
+
         self.vc.play(source, after=_after)
-        log.info("Playing '%s' in guild=%s (seek=%.1fs, af=%s)", track.get("title"), self.guild_id, seek, _build_af(self.preset, self.extras, self.volume) or "none")
+        me_voice = self.vc.guild.me.voice if self.vc.guild and self.vc.guild.me else None
+        perms = self.vc.channel.permissions_for(self.vc.guild.me) if self.vc.channel and self.vc.guild and self.vc.guild.me else None
+        dave_sess = getattr(conn, "dave_session", None)
+        log.info(
+            "Playing '%s' in guild=%s (seek=%.1fs, af=%s, playing=%s, speak=%s, mute=%s, self_mute=%s, suppress=%s, dave_proto=%s, dave_ready=%s, can_enc=%s, mode=%s)",
+            track.get("title"),
+            self.guild_id,
+            seek,
+            _build_af(self.preset, self.extras, self.volume) or "none",
+            self.vc.is_playing(),
+            perms.speak if perms else None,
+            me_voice.mute if me_voice else None,
+            me_voice.self_mute if me_voice else None,
+            me_voice.suppress if me_voice else None,
+            getattr(conn, "dave_protocol_version", None),
+            getattr(dave_sess, "ready", None) if dave_sess else None,
+            getattr(conn, "can_encrypt", None),
+            getattr(conn, "mode", None),
+        )
         self._ensure_ticker()
         await self.refresh_all()
 
@@ -516,25 +541,44 @@ class _GuildMusicSession:
 
     async def _tick_loop(self) -> None:
         last_player_edit = 0.0
-        while self.current and self.vc and self.vc.is_connected():
-            await asyncio.sleep(2.5)
+        disconnected_since: float | None = None
+        while self.current and self.vc:
+            await asyncio.sleep(1.5)
+            if not self.vc.is_connected():
+                if disconnected_since is None:
+                    disconnected_since = time.monotonic()
+                elif time.monotonic() - disconnected_since > 15.0:
+                    log.warning("Tick loop stopping after 15s disconnected (guild=%s)", self.guild_id)
+                    break
+                continue
+            disconnected_since = None
             if self.paused_at is not None:
                 continue
             now = time.monotonic()
-            if self.lyrics_msg and self.lyrics_mode == "sync":
+            if self.lyrics_msg and self.lyrics_mode == "sync" and self.synced_lyrics:
                 idx, _ = _synced_window(self.synced_lyrics, self.elapsed())
-                if idx != self._last_lyric_idx or not self.synced_lyrics:
+                if idx != self._last_lyric_idx:
                     self._last_lyric_idx = idx
                     try:
                         await self.lyrics_msg.edit(view=_LiveLyricsMenuView(self))
-                    except discord.HTTPException:
-                        pass
+                    except discord.NotFound:
+                        log.info("Lyrics message deleted; clearing lyrics_msg (guild=%s)", self.guild_id)
+                        self.lyrics_msg = None
+                    except discord.HTTPException as exc:
+                        log.warning("Lyrics edit failed (guild=%s): %s %s", self.guild_id, exc.status, exc.text)
+                    except Exception:
+                        log.exception("Unexpected error editing lyrics_msg (guild=%s)", self.guild_id)
             if self.player_msg and (now - last_player_edit >= 3.0):
                 last_player_edit = now
                 try:
                     await self.player_msg.edit(view=_PlayerCardView(self))
-                except discord.HTTPException:
-                    pass
+                except discord.NotFound:
+                    log.info("Player message deleted; clearing player_msg (guild=%s)", self.guild_id)
+                    self.player_msg = None
+                except discord.HTTPException as exc:
+                    log.warning("Player edit failed (guild=%s): %s %s", self.guild_id, exc.status, exc.text)
+                except Exception:
+                    log.exception("Unexpected error editing player_msg (guild=%s)", self.guild_id)
 
     async def refresh_all(self) -> None:
         if self.player_msg:
@@ -659,8 +703,10 @@ class _PlayerCardView(discord.ui.LayoutView):
     async def _on_open_lyrics(self, interaction: discord.Interaction) -> None:
         self.session.lyrics_mode = "sync" if self.session.synced_lyrics else "full"
         self.session.lyrics_page = 0
+        self.session._last_lyric_idx = -999
         await interaction.response.send_message(view=_LiveLyricsMenuView(self.session))
         self.session.lyrics_msg = await interaction.original_response()
+        self.session._ensure_ticker()
 
 
 class _LiveLyricsMenuView(discord.ui.LayoutView):
@@ -729,6 +775,7 @@ class _LiveLyricsMenuView(discord.ui.LayoutView):
     async def _on_toggle(self, interaction: discord.Interaction) -> None:
         self.session.lyrics_mode = "full" if self.session.lyrics_mode == "sync" else "sync"
         self.session.lyrics_page = 0
+        self.session._last_lyric_idx = -999
         await interaction.response.edit_message(view=_LiveLyricsMenuView(self.session))
 
     def _on_page(self, delta: int):
