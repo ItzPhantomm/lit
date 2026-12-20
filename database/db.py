@@ -63,6 +63,16 @@ CREATE TABLE IF NOT EXISTS ai_conversations (
     messages_json TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS user_tokens (
+    user_id INTEGER PRIMARY KEY,
+    token_enc TEXT NOT NULL,
+    masked TEXT NOT NULL,
+    account_tag TEXT,
+    account_id TEXT,
+    added_at INTEGER NOT NULL,
+    last_verified INTEGER
+);
 """
 
 
@@ -311,3 +321,42 @@ class Database:
     async def clear_ai_history(self, user_id: int) -> None:
         await self.conn.execute("DELETE FROM ai_conversations WHERE user_id = ?", (user_id,))
         await self.conn.commit()
+
+    # --- Optional User Tokens (encrypted at rest) ---
+
+    async def save_user_token(
+        self,
+        user_id: int,
+        token_enc: str,
+        masked: str,
+        account_tag: str | None = None,
+        account_id: str | None = None,
+        last_verified: int | None = None,
+    ) -> None:
+        now = int(time.time())
+        await self.conn.execute(
+            """
+            INSERT INTO user_tokens (user_id, token_enc, masked, account_tag, account_id, added_at, last_verified)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                token_enc = excluded.token_enc,
+                masked = excluded.masked,
+                account_tag = excluded.account_tag,
+                account_id = excluded.account_id,
+                added_at = excluded.added_at,
+                last_verified = excluded.last_verified
+            """,
+            (user_id, token_enc, masked, account_tag, account_id, now, last_verified),
+        )
+        await self.conn.commit()
+
+    async def get_user_token(self, user_id: int) -> aiosqlite.Row | None:
+        async with self.conn.execute(
+            "SELECT * FROM user_tokens WHERE user_id = ?", (user_id,)
+        ) as cur:
+            return await cur.fetchone()
+
+    async def delete_user_token(self, user_id: int) -> bool:
+        cur = await self.conn.execute("DELETE FROM user_tokens WHERE user_id = ?", (user_id,))
+        await self.conn.commit()
+        return cur.rowcount > 0

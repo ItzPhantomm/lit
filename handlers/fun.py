@@ -11,7 +11,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from core.image import render_caption, render_quote_card
-from core.ui import PaginatorView, embed, err_embed, trunc
+from core.ui import COLOR_BASE, PaginatorView, cv2_card, cv2_err, embed, err_embed, trunc
 
 if TYPE_CHECKING:
     from core.bot import LitBot
@@ -185,8 +185,9 @@ class FunCog(commands.GroupCog, group_name="fun", group_description="Media, quot
     @app_commands.command(name="8ball", description="Ask the magic 8-ball")
     async def eight_ball(self, interaction: discord.Interaction, question: str) -> None:
         answer = random.choice(_EIGHT_BALL)
-        emb = embed(description=f"**Q:** {trunc(question, 300)}\n**A:** {answer}")
-        await interaction.response.send_message(embed=emb)
+        await interaction.response.send_message(
+            view=cv2_card(None, f"**Q:** {trunc(question, 300)}\n**A:** {answer}", color=COLOR_BASE)
+        )
 
     @app_commands.command(name="ship", description="Compute compatibility between two users")
     async def ship(
@@ -201,17 +202,19 @@ class FunCog(commands.GroupCog, group_name="fun", group_description="Media, quot
         score = int.from_bytes(digest[:2], "big") % 101
         filled = round(score / 10)
         bar = "█" * filled + "░" * (10 - filled)
-        emb = embed(
-            title=f"{user1.display_name} × {u2.display_name}",
-            description=f"`[{bar}]` **{score}%**",
+        await interaction.response.send_message(
+            view=cv2_card(
+                f"{user1.display_name} × {u2.display_name}",
+                f"`[{bar}]` **{score}%**",
+                color=COLOR_BASE,
+            )
         )
-        await interaction.response.send_message(embed=emb)
 
     @app_commands.command(name="roast", description="Roast someone")
     async def roast(self, interaction: discord.Interaction, user: discord.User | None = None) -> None:
         target = user or interaction.user
         await interaction.response.send_message(
-            embed=embed(description=f"{target.mention} — {random.choice(_ROASTS)}")
+            view=cv2_card(None, f"{target.mention} — {random.choice(_ROASTS)}", color=COLOR_BASE)
         )
 
     @app_commands.command(name="iq", description="Check someone's IQ")
@@ -219,15 +222,13 @@ class FunCog(commands.GroupCog, group_name="fun", group_description="Media, quot
         target = user or interaction.user
         score = 45 + _det_score(target.id, "iq", 146)
         await interaction.response.send_message(
-            embed=embed(description=f"**{target.display_name}**'s IQ is `{score}`")
+            view=cv2_card(None, f"**{target.display_name}**'s IQ is `{score}`", color=COLOR_BASE)
         )
 
     @app_commands.command(name="gayrate", description="Classic gayrate meter")
     async def gayrate(self, interaction: discord.Interaction, user: discord.User | None = None) -> None:
-        target = user or interaction.user
-        pct = _det_score(target.id, "gayrate", 101)
         await interaction.response.send_message(
-            embed=embed(description=f"**{target.display_name}** is `{pct}%` gay")
+            view=self._meter_view(user or interaction.user, "How Gay", "gayrate")
         )
 
     @app_commands.command(name="pp", description="Classic pp size meter")
@@ -235,7 +236,7 @@ class FunCog(commands.GroupCog, group_name="fun", group_description="Media, quot
         target = user or interaction.user
         size = _det_score(target.id, "pp", 16)
         await interaction.response.send_message(
-            embed=embed(description=f"**{target.display_name}**\n`8{'=' * size}D`")
+            view=cv2_card(None, f"**{target.display_name}**\n`8{'=' * size}D`", color=COLOR_BASE)
         )
 
     @app_commands.command(name="choose", description="Pick randomly from comma-separated options")
@@ -243,22 +244,24 @@ class FunCog(commands.GroupCog, group_name="fun", group_description="Media, quot
         choices = [c.strip() for c in options.split(",") if c.strip()]
         if len(choices) < 2:
             await interaction.response.send_message(
-                embed=err_embed("Provide at least 2 comma-separated options."), ephemeral=True
+                view=cv2_err("Provide at least 2 comma-separated options."), ephemeral=True
             )
             return
-        await interaction.response.send_message(embed=embed(description=f"Chosen: **{random.choice(choices)}**"))
+        await interaction.response.send_message(
+            view=cv2_card(None, f"Chosen: **{random.choice(choices)}**", color=COLOR_BASE)
+        )
 
     @app_commands.command(name="coinflip", description="Flip a coin")
     async def coinflip(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_message(
-            embed=embed(description=f"Landed on **{random.choice(('Heads', 'Tails'))}**")
+            view=cv2_card(None, f"Landed on **{random.choice(('Heads', 'Tails'))}**", color=COLOR_BASE)
         )
 
     @app_commands.command(name="roll", description="Roll a die")
     async def roll(self, interaction: discord.Interaction, sides: int = 6) -> None:
         sides = max(2, min(sides, 1000000))
         await interaction.response.send_message(
-            embed=embed(description=f"Rolled **{random.randint(1, sides)}** (1–{sides})")
+            view=cv2_card(None, f"Rolled **{random.randint(1, sides)}** (1–{sides})", color=COLOR_BASE)
         )
 
     @app_commands.command(name="mock", description="Convert text to aLtErNaTiNg cApS")
@@ -292,37 +295,38 @@ class FunCog(commands.GroupCog, group_name="fun", group_description="Media, quot
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
-    def _meter_embed(self, target: discord.User, label: str, salt: str) -> discord.Embed:
+    def _meter_view(self, target: discord.User, label: str, salt: str) -> discord.ui.LayoutView:
         pct = _det_score(target.id, salt, 101)
         filled = round(pct / 10)
-        bar = "█" * filled + "░" * (10 - filled)
-        return embed(
-            title=f"{target.display_name} — {label}",
-            description=f"`[{bar}]` **{pct}%**",
+        bar = "▰" * filled + "▱" * (10 - filled)
+        return cv2_card(
+            f"{target.display_name} — {label}",
+            f"`{bar}` **{pct}%**",
+            color=COLOR_BASE,
         )
 
     @app_commands.command(name="howgay", description="Check how gay someone is")
     async def howgay(self, interaction: discord.Interaction, user: discord.User | None = None) -> None:
         await interaction.response.send_message(
-            embed=self._meter_embed(user or interaction.user, "How Gay", "gayrate")
+            view=self._meter_view(user or interaction.user, "How Gay", "gayrate")
         )
 
     @app_commands.command(name="howlesbian", description="Check how lesbian someone is")
     async def howlesbian(self, interaction: discord.Interaction, user: discord.User | None = None) -> None:
         await interaction.response.send_message(
-            embed=self._meter_embed(user or interaction.user, "How Lesbian", "lesbian")
+            view=self._meter_view(user or interaction.user, "How Lesbian", "lesbian")
         )
 
     @app_commands.command(name="howstupid", description="Check how stupid someone is")
     async def howstupid(self, interaction: discord.Interaction, user: discord.User | None = None) -> None:
         await interaction.response.send_message(
-            embed=self._meter_embed(user or interaction.user, "How Stupid", "stupid")
+            view=self._meter_view(user or interaction.user, "How Stupid", "stupid")
         )
 
     @app_commands.command(name="howgenius", description="Check how genius someone is")
     async def howgenius(self, interaction: discord.Interaction, user: discord.User | None = None) -> None:
         await interaction.response.send_message(
-            embed=self._meter_embed(user or interaction.user, "How Genius", "genius")
+            view=self._meter_view(user or interaction.user, "How Genius", "genius")
         )
 
 

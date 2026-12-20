@@ -5,6 +5,19 @@ const FINGERPRINT = "1581918d6d796eb8";
 
 const SEED_RELEASES = [
   {
+    version: "1.2.0",
+    date: "2026-12-20",
+    title: "Transparent CV2, Token Manager, Music & Polls",
+    changes: [
+      "Transparent borderless CV2 container theme (accent_color=None) across modules",
+      "Added /account token manager with encrypted SQLite storage and new CV2 Modal (Label, Checkbox)",
+      "Added /ai summary powered by optional user token (works in DMs and external servers)",
+      "Added /music (search with Select + MP3 download, lrclib lyrics, Spotify now playing)",
+      "Added /util poll (new CV2 RadioGroup + Checkbox modal), /util encode, and /util json",
+      "Upgraded /ai, /act, and /util responses to modern Components V2 cards",
+    ],
+  },
+  {
     version: "1.1.0",
     date: "2026-12-19",
     title: "Meta, Credits, Auto-Updater & CV2",

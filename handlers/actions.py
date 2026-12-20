@@ -6,7 +6,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from core.ui import embed, err_embed
+from core.ui import COLOR_BASE, cv2_card, cv2_err
 
 if TYPE_CHECKING:
     from core.bot import LitBot
@@ -72,12 +72,18 @@ class ActionsCog(commands.GroupCog, group_name="act", group_description="Anime r
         try:
             gif_url, anime = await self._fetch_gif(endpoint)
         except Exception as exc:
-            await interaction.followup.send(embed=err_embed(str(exc)), ephemeral=True)
+            await interaction.followup.send(view=cv2_err(str(exc)), ephemeral=True)
             return
 
-        emb = embed(description=text, footer=f"anime: {anime}" if anime else None)
-        emb.set_image(url=gif_url)
-        await interaction.followup.send(embed=emb)
+        await interaction.followup.send(
+            view=cv2_card(
+                None,
+                text,
+                gallery_url=gif_url,
+                color=COLOR_BASE,
+                footer=f"anime: {anime}" if anime else None,
+            )
+        )
 
     @app_commands.command(name="hug", description="Hug someone")
     async def hug(self, interaction: discord.Interaction, user: discord.User) -> None:

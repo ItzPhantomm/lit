@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import codecs
 import colorsys
 import datetime as dt
 import io
+import json
 import logging
 import random
 import re
 import time
 from typing import TYPE_CHECKING, Literal
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import discord
 from asteval import Interpreter
@@ -17,8 +20,9 @@ from deep_translator import GoogleTranslator
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from core.ui import embed, err_embed, ok_embed, trunc
+from core.brand import watermark_line
 from core.image import render_color_swatch
+from core.ui import COLOR_BASE, COLOR_OK, cv2_card, cv2_err, embed, err_embed, ok_embed, trunc
 
 if TYPE_CHECKING:
     from core.bot import LitBot
@@ -127,6 +131,123 @@ def build_userinfo_embed(
     return emb
 
 
+class _PollView(discord.ui.LayoutView):
+    def __init__(
+        self,
+        question: str,
+        options: list[str],
+        author: discord.User | discord.Member,
+        *,
+        multi: bool = False,
+        anonymous: bool = False,
+    ) -> None:
+        super().__init__(timeout=None)
+        self.question = question
+        self.options = options[:5]
+        self.author_id = author.id
+        self.author_name = author.display_name
+        self.multi = multi
+        self.anonymous = anonymous
+        self.votes: dict[int, set[int]] = {}
+        self.closed = False
+        self._build()
+
+    def _build(self) -> None:
+        self.clear_items()
+        counts = [sum(1 for picks in self.votes.values() if i in picks) for i in range(len(self.options))]
+        total_votes = sum(counts)
+        voters = len(self.votes)
+
+        lines: list[str] = []
+        for i, opt in enumerate(self.options):
+            c = counts[i]
+            pct = (c / total_votes * 100) if total_votes else 0.0
+            filled = round(pct / 10)
+            bar = "▰" * filled + "▱" * (10 - filled)
+            lines.append(f"**{i + 1}.** {trunc(opt, 80)}\n`{bar}` **{pct:.0f}%** (`{c}`)")
+
+        row = discord.ui.ActionRow()
+        for i in range(len(self.options)):
+            btn = discord.ui.Button(label=str(i + 1), style=discord.ButtonStyle.secondary, disabled=self.closed)
+            btn.callback = self._make_vote(i)  # type: ignore[method-assign]
+            row.add_item(btn)
+
+        mode_txt = "multi" if self.multi else "single"
+        anon_txt = " · anon" if self.anonymous else ""
+        status_txt = "closed" if self.closed else f"{mode_txt}{anon_txt}"
+        self.add_item(
+            discord.ui.Container(
+                discord.ui.TextDisplay(f"### {trunc(self.question, 160)}"),
+                discord.ui.TextDisplay("\n\n".join(lines)),
+                row,
+                discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
+                discord.ui.TextDisplay(watermark_line(f"{voters} voters · {status_txt} · by {self.author_name}")),
+                accent_color=COLOR_OK if self.closed else COLOR_BASE,
+            )
+        )
+
+    def _make_vote(self, idx: int):
+        async def _cb(interaction: discord.Interaction) -> None:
+            uid = interaction.user.id
+            picks = self.votes.setdefault(uid, set())
+            if idx in picks:
+                picks.remove(idx)
+                if not picks:
+                    del self.votes[uid]
+            else:
+                if not self.multi:
+                    picks.clear()
+                picks.add(idx)
+            self._build()
+            await interaction.response.edit_message(view=self)
+
+        return _cb
+
+
+class _PollModal(discord.ui.Modal, title="Create Poll"):
+    def __init__(self) -> None:
+        super().__init__(timeout=180)
+        self.question_in = discord.ui.TextInput(
+            placeholder="What should we do tonight?", max_length=160, required=True
+        )
+        self.options_in = discord.ui.TextInput(
+            placeholder="One option per line (2–5 options)",
+            style=discord.TextStyle.paragraph,
+            max_length=500,
+            required=True,
+        )
+        self.mode_radio = discord.ui.RadioGroup(
+            options=[
+                discord.RadioGroupOption(label="Single choice", value="single", default=True),
+                discord.RadioGroupOption(label="Multiple choice", value="multi"),
+            ]
+        )
+        self.anon_check = discord.ui.Checkbox(default=False)
+
+        self.add_item(discord.ui.Label(text="Question", component=self.question_in))
+        self.add_item(discord.ui.Label(text="Options (one per line)", component=self.options_in))
+        self.add_item(discord.ui.Label(text="Voting mode", component=self.mode_radio))
+        self.add_item(discord.ui.Label(text="Anonymous badge", component=self.anon_check))
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        opts = [line.strip() for line in self.options_in.value.splitlines() if line.strip()][:5]
+        if len(opts) < 2:
+            await interaction.response.send_message(
+                view=cv2_err("Provide at least 2 options (one per line)."), ephemeral=True
+            )
+            return
+        multi = self.mode_radio.value == "multi"
+        await interaction.response.send_message(
+            view=_PollView(
+                self.question_in.value.strip(),
+                opts,
+                interaction.user,
+                multi=multi,
+                anonymous=bool(self.anon_check.value),
+            )
+        )
+
+
 @app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 class UtilityCog(commands.GroupCog, group_name="util", group_description="Core utilities & tools"):
@@ -206,10 +327,15 @@ class UtilityCog(commands.GroupCog, group_name="util", group_description="Core u
         if guild and getattr(guild, "features", None):
             lines.append(f"**Features:** `{', '.join(guild.features[:8])}`")
 
-        emb = embed(title=name, description="\n".join(lines))
-        if guild and guild.icon:
-            emb.set_thumbnail(url=guild.icon.url)
-        await interaction.response.send_message(embed=emb, ephemeral=private)
+        await interaction.response.send_message(
+            view=cv2_card(
+                name,
+                "\n".join(lines),
+                thumbnail_url=guild.icon.url if guild and guild.icon else None,
+                color=COLOR_BASE,
+            ),
+            ephemeral=private,
+        )
 
     @app_commands.command(name="timestamp", description="Generate Discord dynamic timestamps")
     async def timestamp(
@@ -236,11 +362,9 @@ class UtilityCog(commands.GroupCog, group_name="util", group_description="Core u
                 raise ValueError("Use `now`, `+2h`, unix epoch, or ISO `YYYY-MM-DD HH:MM`.") from exc
 
         tag = f"<t:{ts}:{style}>"
-        emb = embed(
-            title="Timestamp",
-            description=f"{tag}\n```text\n{tag}\n```\nUnix: `{ts}`",
+        await interaction.response.send_message(
+            view=cv2_card("Timestamp", f"{tag}\n```text\n{tag}\n```\nUnix: `{ts}`", color=COLOR_BASE)
         )
-        await interaction.response.send_message(embed=emb)
 
     @app_commands.command(name="translate", description="Translate text to another language")
     async def translate(
@@ -254,17 +378,17 @@ class UtilityCog(commands.GroupCog, group_name="util", group_description="Core u
         translated = await asyncio.to_thread(
             lambda: GoogleTranslator(source="auto", target=target.lower()).translate(text)
         )
-        emb = embed(
-            title=f"Translation → `{target.lower()}`",
-            description=trunc(translated, 3900),
+        await interaction.followup.send(
+            view=cv2_card(f"Translation → `{target.lower()}`", trunc(translated, 3400), color=COLOR_BASE),
+            ephemeral=private,
         )
-        await interaction.followup.send(embed=emb, ephemeral=private)
 
     @app_commands.command(name="calc", description="Evaluate a mathematical expression")
     async def calc(self, interaction: discord.Interaction, expression: str) -> None:
         result = safe_eval(expression)
-        emb = embed(description=f"```text\n{expression} = {result}\n```")
-        await interaction.response.send_message(embed=emb)
+        await interaction.response.send_message(
+            view=cv2_card(None, f"```text\n{expression} = {result}\n```", color=COLOR_BASE)
+        )
 
     @app_commands.command(name="remind", description="Set a personal DM reminder")
     async def remind(
@@ -273,12 +397,15 @@ class UtilityCog(commands.GroupCog, group_name="util", group_description="Core u
         seconds = parse_duration(duration)
         remind_at = int(time.time()) + seconds
         rid = await self.bot.db.add_reminder(interaction.user.id, message, remind_at)
-        emb = ok_embed(
-            "Reminder Scheduled",
-            f"I'll DM you <t:{remind_at}:R> (<t:{remind_at}:t>).\n> {trunc(message, 500)}",
+        await interaction.response.send_message(
+            view=cv2_card(
+                "Reminder Scheduled",
+                f"I'll DM you <t:{remind_at}:R> (<t:{remind_at}:t>).\n> {trunc(message, 500)}",
+                color=COLOR_OK,
+                footer=f"ID #{rid}",
+            ),
+            ephemeral=True,
         )
-        emb.set_footer(text=f"ID #{rid}")
-        await interaction.response.send_message(embed=emb, ephemeral=True)
 
     @app_commands.command(name="color", description="Preview a hex color or generate a random one")
     async def color(self, interaction: discord.Interaction, hex_code: str | None = None) -> None:
@@ -336,7 +463,9 @@ class UtilityCog(commands.GroupCog, group_name="util", group_description="Core u
             f"**Humidity:** `{cur.get('humidity')}%` · **Wind:** `{cur.get('windspeedKmph')} km/h`",
         ]
         title = f"{name}, {country}".strip(", ")
-        await interaction.followup.send(embed=embed(title=f"Weather — {title}", description="\n".join(lines)))
+        await interaction.followup.send(
+            view=cv2_card(f"Weather — {title}", "\n".join(lines), color=COLOR_BASE, footer="wttr.in")
+        )
 
     @app_commands.command(name="define", description="English dictionary definition")
     async def define(self, interaction: discord.Interaction, word: str) -> None:
@@ -345,7 +474,7 @@ class UtilityCog(commands.GroupCog, group_name="util", group_description="Core u
             f"https://api.dictionaryapi.dev/api/v2/entries/en/{quote(word.strip())}"
         )
         if status != 200 or not isinstance(data, list) or not data:
-            await interaction.followup.send(embed=err_embed(f"No definition found for `{word}`."), ephemeral=True)
+            await interaction.followup.send(view=cv2_err(f"No definition found for `{word}`."), ephemeral=True)
             return
         entry = data[0]
         phonetic = entry.get("phonetic") or ""
@@ -356,7 +485,59 @@ class UtilityCog(commands.GroupCog, group_name="util", group_description="Core u
             for d in defs:
                 blocks.append(f"**{pos}** — {d.get('definition', '')}")
         title = f"{entry.get('word', word)} {phonetic}".strip()
-        await interaction.followup.send(embed=embed(title=title, description=trunc("\n".join(blocks), 3900)))
+        await interaction.followup.send(
+            view=cv2_card(title, trunc("\n".join(blocks), 3400), color=COLOR_BASE, footer="dictionaryapi.dev")
+        )
+
+    @app_commands.command(name="poll", description="Create an interactive CV2 poll using a modal form")
+    async def poll(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(_PollModal())
+
+    @app_commands.command(name="encode", description="Encode or decode text (base64, hex, url, rot13)")
+    async def encode(
+        self,
+        interaction: discord.Interaction,
+        mode: Literal["b64_enc", "b64_dec", "hex_enc", "hex_dec", "url_enc", "url_dec", "rot13"],
+        text: str,
+        private: bool = False,
+    ) -> None:
+        try:
+            if mode == "b64_enc":
+                out = base64.b64encode(text.encode("utf-8")).decode("ascii")
+            elif mode == "b64_dec":
+                out = base64.b64decode(text.encode("ascii")).decode("utf-8")
+            elif mode == "hex_enc":
+                out = text.encode("utf-8").hex()
+            elif mode == "hex_dec":
+                out = bytes.fromhex(text.strip()).decode("utf-8")
+            elif mode == "url_enc":
+                out = quote(text, safe="")
+            elif mode == "url_dec":
+                out = unquote(text)
+            else:
+                out = codecs.encode(text, "rot_13")
+        except Exception as exc:
+            await interaction.response.send_message(view=cv2_err(f"Transform failed: `{exc}`"), ephemeral=True)
+            return
+        await interaction.response.send_message(
+            view=cv2_card(f"Transform · `{mode}`", f"```text\n{trunc(out, 3200)}\n```", color=COLOR_BASE),
+            ephemeral=private,
+        )
+
+    @app_commands.command(name="json", description="Validate and pretty-print JSON")
+    async def json_fmt(
+        self, interaction: discord.Interaction, raw: str, private: bool = True
+    ) -> None:
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            await interaction.response.send_message(view=cv2_err(f"Invalid JSON: `{exc}`"), ephemeral=True)
+            return
+        pretty = json.dumps(parsed, indent=2, ensure_ascii=False)
+        await interaction.response.send_message(
+            view=cv2_card("JSON · Valid", f"```json\n{trunc(pretty, 3200)}\n```", color=COLOR_OK),
+            ephemeral=private,
+        )
 
 
 async def setup(bot: LitBot) -> None:

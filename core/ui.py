@@ -4,8 +4,9 @@ import discord
 
 from core.brand import WATERMARK, watermark_line
 
-# Minimalist dark-slate palette (blends cleanly with Discord dark UI)
-COLOR_BASE = 0x2B2D31
+# Transparent dark-mode accent for legacy embeds & borderless None accent for CV2
+COLOR_BASE: int | None = None
+EMBED_TRANSPARENT = 0x2B2D31
 COLOR_OK = 0x43B581
 COLOR_ERR = 0xE5484D
 COLOR_WARN = 0xF5A623
@@ -21,7 +22,7 @@ def embed(
     title: str | None = None,
     description: str | None = None,
     *,
-    color: int = COLOR_BASE,
+    color: int | None = None,
     footer: str | None = None,
 ) -> discord.Embed:
     max_body = 4096 - len(WATERMARK) - 2
@@ -30,7 +31,7 @@ def embed(
     e = discord.Embed(
         title=trunc(title, 256) if title else None,
         description=full_desc,
-        color=color,
+        color=EMBED_TRANSPARENT if color is None else color,
     )
     if footer:
         e.set_footer(text=trunc(footer, 2048))
@@ -50,8 +51,6 @@ def warn_embed(title: str, description: str | None = None) -> discord.Embed:
 
 
 class PaginatorView(discord.ui.View):
-    """Minimalist author-locked embed paginator."""
-
     def __init__(self, pages: list[discord.Embed], author_id: int, timeout: float = 120) -> None:
         super().__init__(timeout=timeout)
         self.pages = pages
@@ -68,7 +67,7 @@ class PaginatorView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.author_id:
             await interaction.response.send_message(
-                embed=err_embed("Only the command author can control this view."),
+                view=cv2_err("Only the command author can control this view."),
                 ephemeral=True,
             )
             return False
@@ -100,10 +99,11 @@ class PaginatorView(discord.ui.View):
 def cv2_card(
     title: str | None = None,
     *sections: str,
-    color: int = COLOR_BASE,
+    color: int | None = None,
     thumbnail_url: str | None = None,
     gallery_url: str | None = None,
     action_row: discord.ui.ActionRow | None = None,
+    extra_items: list[discord.ui.Item] | None = None,
     footer: str | None = None,
     timeout: float | None = 180,
 ) -> discord.ui.LayoutView:
@@ -140,6 +140,9 @@ def cv2_card(
     if gallery_url:
         items.append(discord.ui.MediaGallery(discord.MediaGalleryItem(gallery_url)))
 
+    if extra_items:
+        items.extend(extra_items)
+
     if action_row is not None:
         items.append(action_row)
 
@@ -152,3 +155,9 @@ def cv2_card(
 
 def cv2_err(description: str, title: str = "Error") -> discord.ui.LayoutView:
     return cv2_card(title, description, color=COLOR_ERR, timeout=None)
+
+
+def cv2_ok(title: str, description: str | None = None, *, footer: str | None = None) -> discord.ui.LayoutView:
+    if description:
+        return cv2_card(title, description, color=COLOR_OK, footer=footer)
+    return cv2_card(title, color=COLOR_OK, footer=footer)

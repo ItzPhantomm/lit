@@ -25,11 +25,13 @@ HANDLERS = (
     "handlers.actions",
     "handlers.crypto",
     "handlers.media",
+    "handlers.music",
     "handlers.troll",
     "handlers.games",
     "handlers.ai",
     "handlers.osint",
     "handlers.vault",
+    "handlers.account",
     "handlers.meta",
     "handlers.context",
 )

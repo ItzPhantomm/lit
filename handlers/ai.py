@@ -8,7 +8,9 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from core.ui import embed, err_embed, trunc
+from core.crypto_store import decrypt_secret
+from core.ui import COLOR_BASE, cv2_card, cv2_err, trunc
+from handlers.account import fetch_channel_messages
 
 if TYPE_CHECKING:
     from core.bot import LitBot
@@ -19,7 +21,6 @@ DEFAULT_SYSTEM = "You are a concise, direct assistant inside Discord. Avoid fill
 @app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 class AICog(commands.GroupCog, group_name="ai", group_description="AI chat, summaries & image generation"):
-
     def __init__(self, bot: LitBot) -> None:
         self.bot = bot
 
@@ -62,10 +63,12 @@ class AICog(commands.GroupCog, group_name="ai", group_description="AI chat, summ
         history.extend([{"role": "user", "content": prompt}, {"role": "assistant", "content": reply}])
         await self.bot.db.save_ai_history(uid, history)
 
-        emb = embed(description=trunc(reply, 4000), footer=self.bot.config.ai_chat_model)
-        await interaction.followup.send(embed=emb, ephemeral=private)
+        await interaction.followup.send(
+            view=cv2_card(None, trunc(reply, 3400), color=COLOR_BASE, footer=self.bot.config.ai_chat_model),
+            ephemeral=private,
+        )
 
-    @app_commands.command(name="summarize", description="Summarize text into key points")
+    @app_commands.command(name="summarize", description="Summarize pasted text into key points")
     async def summarize(
         self, interaction: discord.Interaction, text: str, private: bool = False
     ) -> None:
@@ -77,7 +80,92 @@ class AICog(commands.GroupCog, group_name="ai", group_description="AI chat, summ
             ]
         )
         await interaction.followup.send(
-            embed=embed(title="Summary", description=trunc(reply, 4000)),
+            view=cv2_card("Summary", trunc(reply, 3400), color=COLOR_BASE, footer=self.bot.config.ai_chat_model),
+            ephemeral=private,
+        )
+
+    @app_commands.command(
+        name="summary", description="Summarize recent messages in this chat (uses optional user token)"
+    )
+    async def summary(
+        self,
+        interaction: discord.Interaction,
+        count: app_commands.Range[int, 5, 100] = 30,
+        private: bool = True,
+    ) -> None:
+        row = await self.bot.db.get_user_token(interaction.user.id)
+        if not row:
+            await interaction.response.send_message(
+                view=cv2_err("Connect an optional user token first via `/account token`."),
+                ephemeral=True,
+            )
+            return
+        if not interaction.channel_id:
+            await interaction.response.send_message(
+                view=cv2_err("Could not resolve channel ID."), ephemeral=True
+            )
+            return
+
+        await interaction.response.defer(ephemeral=private)
+        token = decrypt_secret(row["token_enc"])
+        status, msgs = await fetch_channel_messages(self.bot, token, interaction.channel_id, count)
+        if status != 200 or not msgs:
+            await interaction.followup.send(
+                view=cv2_err(f"Could not read channel history (`HTTP {status}`)."),
+                ephemeral=True,
+            )
+            return
+
+        msgs.reverse()
+        transcript_lines: list[str] = []
+        authors: dict[str, int] = {}
+        for m in msgs:
+            author = (m.get("author") or {}).get("username") or "unknown"
+            content = str(m.get("content") or "").strip()
+            if not content:
+                continue
+            authors[author] = authors.get(author, 0) + 1
+            transcript_lines.append(f"{author}: {content}")
+
+        if not transcript_lines:
+            await interaction.followup.send(
+                view=cv2_err("No text messages found in the fetched window."), ephemeral=True
+            )
+            return
+
+        transcript = "\n".join(transcript_lines)[-12000:]
+        top_authors = ", ".join(
+            f"`{u}` ({n})" for u, n in sorted(authors.items(), key=lambda x: -x[1])[:4]
+        )
+
+        if self.bot.config.ai_api_key:
+            summary_txt = await self.complete(
+                [
+                    {
+                        "role": "system",
+                        "content": "Summarize this Discord chat transcript concisely with bullet points of topics, decisions, and questions. No filler.",
+                    },
+                    {"role": "user", "content": transcript},
+                ]
+            )
+            footer = f"{len(transcript_lines)} msgs · {self.bot.config.ai_chat_model}"
+        else:
+            # Clean extractive fallback when AI_API_KEY is not configured
+            highlights = [l for l in transcript_lines if len(l) > 25][-8:]
+            summary_txt = (
+                "*AI key not set — showing key recent messages:*\n"
+                + "\n".join(f"• {trunc(h, 200)}" for h in highlights)
+            )
+            footer = f"{len(transcript_lines)} msgs · extractive"
+
+        await interaction.followup.send(
+            view=cv2_card(
+                f"Chat Summary · Last {len(transcript_lines)} msgs",
+                trunc(summary_txt, 3000),
+                f"**Active:** {top_authors}",
+                color=COLOR_BASE,
+                footer=footer,
+            ),
             ephemeral=private,
         )
 
@@ -93,7 +181,7 @@ class AICog(commands.GroupCog, group_name="ai", group_description="AI chat, summ
             ]
         )
         await interaction.followup.send(
-            embed=embed(title="Explanation", description=trunc(reply, 4000)),
+            view=cv2_card("Explanation", trunc(reply, 3400), color=COLOR_BASE, footer=self.bot.config.ai_chat_model),
             ephemeral=private,
         )
 
@@ -107,22 +195,30 @@ class AICog(commands.GroupCog, group_name="ai", group_description="AI chat, summ
         status, data = await self.bot.web.post_json(url, payload, headers=self._headers())
         if status >= 400:
             err = data.get("error", {}).get("message") if isinstance(data, dict) else str(data)
-            await interaction.followup.send(embed=err_embed(f"Image error ({status}): {err}"), ephemeral=True)
+            await interaction.followup.send(view=cv2_err(f"Image error ({status}): {err}"), ephemeral=True)
             return
 
         item = data["data"][0]
         if "b64_json" in item:
             raw = base64.b64decode(item["b64_json"])
-            await interaction.followup.send(
-                file=discord.File(io.BytesIO(raw), filename="imagine.png"), ephemeral=private
-            )
         elif "url" in item:
             raw = await self.bot.web.get_bytes(item["url"])
-            await interaction.followup.send(
-                file=discord.File(io.BytesIO(raw), filename="imagine.png"), ephemeral=private
-            )
         else:
-            await interaction.followup.send(embed=err_embed("Unexpected image response."), ephemeral=True)
+            await interaction.followup.send(view=cv2_err("Unexpected image response."), ephemeral=True)
+            return
+
+        file = discord.File(io.BytesIO(raw), filename="imagine.png")
+        await interaction.followup.send(
+            view=cv2_card(
+                None,
+                f"-# {trunc(prompt, 200)}",
+                gallery_url="attachment://imagine.png",
+                color=COLOR_BASE,
+                footer=self.bot.config.ai_image_model,
+            ),
+            file=file,
+            ephemeral=private,
+        )
 
 
 async def setup(bot: LitBot) -> None:
