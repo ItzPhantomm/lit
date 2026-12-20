@@ -7,7 +7,8 @@ import time
 
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
+import discord.gateway
 
 from api.server import start_api_server
 from config.settings import Config
@@ -87,6 +88,51 @@ def _step(label: str, detail: str, ok: bool = True) -> None:
     print(f"  {icon}  {_DIM}{label:<11}{_RST} {_MUTED}{detail}{_RST}", flush=True)
 
 
+# Show Discord mobile/phone indicator on bot presence
+_ORIG_IDENTIFY = discord.gateway.DiscordWebSocket.identify
+
+
+async def _mobile_identify(self: discord.gateway.DiscordWebSocket) -> None:
+    payload = {
+        "op": self.IDENTIFY,
+        "d": {
+            "token": self.token,
+            "properties": {
+                "os": "linux",
+                "browser": "Discord Android",
+                "device": "Discord Android",
+            },
+            "compress": True,
+            "large_threshold": 250,
+        },
+    }
+    if self.shard_id is not None and self.shard_count is not None:
+        payload["d"]["shard"] = [self.shard_id, self.shard_count]
+    state = self._connection
+    if state._activity is not None or state._status is not None:
+        payload["d"]["presence"] = {
+            "status": state._status,
+            "game": state._activity,
+            "since": 0,
+            "afk": False,
+        }
+    if state._intents is not None:
+        payload["d"]["intents"] = state._intents.value
+    await self.call_hooks("before_identify", self.shard_id, initial=self._initial_identify)
+    await self.send_as_json(payload)
+    self._initial_identify = False
+
+
+discord.gateway.DiscordWebSocket.identify = _mobile_identify  # type: ignore[method-assign]
+
+_STATUS_ROTATION = (
+    discord.CustomActivity(name="best user-install bot out there!"),
+    discord.Activity(type=discord.ActivityType.watching, name="made by ylemn"),
+    discord.Game(name="Add Me"),
+    discord.Activity(type=discord.ActivityType.listening, name="always here for yappers"),
+)
+
+
 class LitBot(commands.Bot):
     def __init__(self, config: Config, db: Database | None = None, web: HttpClient | None = None) -> None:
         super().__init__(command_prefix=commands.when_mentioned, intents=discord.Intents.default(), help_command=None)
@@ -95,6 +141,8 @@ class LitBot(commands.Bot):
         self.web = web or HttpClient()
         self.synced_count = 0
         self.command_ids: dict[str, int] = {}
+        self.started_at = time.time()
+        self._status_idx = 0
         self._banner_printed = False
         self._boot_t0 = time.perf_counter()
         self._api_runner = None
@@ -153,6 +201,8 @@ class LitBot(commands.Bot):
         if self._banner_printed or self.user is None:
             return
         self._banner_printed = True
+        if not self._presence_loop.is_running():
+            self._presence_loop.start()
 
         boot_s = time.perf_counter() - self._boot_t0
         latency_ms = round(self.latency * 1000)
@@ -230,7 +280,22 @@ class LitBot(commands.Bot):
         # First-time welcome DM for user-installed users (without webhook requirement)
         self.loop.create_task(self._send_welcome_dm(interaction.user))
 
+    @tasks.loop(seconds=15)
+    async def _presence_loop(self) -> None:
+        activity = _STATUS_ROTATION[self._status_idx % len(_STATUS_ROTATION)]
+        self._status_idx += 1
+        try:
+            await self.change_presence(status=discord.Status.online, activity=activity)
+        except discord.HTTPException:
+            pass
+
+    @_presence_loop.before_loop
+    async def _before_presence_loop(self) -> None:
+        await self.wait_until_ready()
+
     async def close(self) -> None:
+        if self._presence_loop.is_running():
+            self._presence_loop.cancel()
         if self._api_runner is not None:
             await self._api_runner.cleanup()
             self._api_runner = None

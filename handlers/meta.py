@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import platform
+import time
 from typing import TYPE_CHECKING, Any
 
 import discord
@@ -106,9 +108,140 @@ class _ChangelogView(discord.ui.LayoutView):
         await interaction.response.edit_message(view=self)
 
 
+class _AboutMeView(discord.ui.LayoutView):
+    def __init__(self, bot: LitBot) -> None:
+        super().__init__(timeout=180)
+        self.bot = bot
+        self.tab = "overview"  # overview | features | system
+        self._build()
+
+    def _uptime(self) -> str:
+        secs = max(0, int(time.time() - getattr(self.bot, "started_at", time.time())))
+        d, rem = divmod(secs, 86400)
+        h, rem = divmod(rem, 3600)
+        m, s = divmod(rem, 60)
+        parts: list[str] = []
+        if d:
+            parts.append(f"{d}d")
+        if h:
+            parts.append(f"{h}h")
+        if m:
+            parts.append(f"{m}m")
+        parts.append(f"{s}s")
+        return " ".join(parts)
+
+    def _build(self) -> None:
+        self.clear_items()
+        ver = current_version()
+        bot_name = self.bot.user.name if self.bot.user else BOT_NAME
+        app_id = self.bot.application_id or (self.bot.user.id if self.bot.user else None)
+        thumb = self.bot.user.display_avatar.with_size(256).url if self.bot.user else None
+        lat = round(self.bot.latency * 1000) if self.bot.latency == self.bot.latency else 0
+        verified = verify_brand_integrity()
+
+        if self.tab == "overview":
+            body = (
+                f"Hey — I'm **{bot_name}**, a lightweight user-install Discord app built to live everywhere you do: "
+                f"DMs, group chats, and servers.\n\n"
+                f"**Developer:** [{OWNER_NAME}]({PROFILE_URL}) (`{OWNER_ID}`)\n"
+                f"**Version:** `v{ver}`  ·  **Integrity:** `{'✓ verified' if verified else '✗ mismatch'}`\n"
+                f"**Uptime:** `{self._uptime()}`  ·  **Ping:** `{lat}ms`\n"
+                f"**Servers:** `{len(self.bot.guilds)}`  ·  **Commands:** `{self.bot.synced_count} global`"
+            )
+        elif self.tab == "features":
+            body = (
+                "**Everyday & Utility**\n"
+                "`/util` userinfo, weather, define, translate, color, poll, encode, json, remind\n\n"
+                "**Music & Media**\n"
+                "`/music` VC player with live Hinglish/English synced lyrics & Audio FX modal\n"
+                "`/media` image search, reverse lookup & live progress downloader\n\n"
+                "**Fun, Games & Tools**\n"
+                "`/fun` · `/act` (anime GIFs) · `/game` (Mines, TTT, RPS) · `/troll`\n"
+                "`/crypto` · `/osint` (incl. site crawler & Minecraft) · `/vault` · `/ai` · `/suggest`"
+            )
+        else:
+            fp = brand_fingerprint()[:16]
+            music_cog = self.bot.get_cog("MusicCog")
+            active_vc = sum(
+                1 for s in getattr(music_cog, "sessions", {}).values() if getattr(s, "vc", None) and s.vc.is_connected()
+            )
+            body = (
+                f"**Runtime:** `Python {platform.python_version()}` · `discord.py {discord.__version__}`\n"
+                f"**Host:** `{platform.system()} {platform.release()}`\n"
+                f"**Storage:** `SQLite WAL`  ·  **Voice Sessions:** `{active_vc}`\n"
+                f"**Modules:** `{len(self.bot.cogs)}` loaded  ·  **Fingerprint:** `{fp}`\n"
+                f"**Presence:** `Mobile Online` · rotating rich activity"
+            )
+
+        b_ov = discord.ui.Button(
+            label="Overview",
+            style=discord.ButtonStyle.primary if self.tab == "overview" else discord.ButtonStyle.secondary,
+        )
+        b_ft = discord.ui.Button(
+            label="Features",
+            style=discord.ButtonStyle.primary if self.tab == "features" else discord.ButtonStyle.secondary,
+        )
+        b_sy = discord.ui.Button(
+            label="System",
+            style=discord.ButtonStyle.primary if self.tab == "system" else discord.ButtonStyle.secondary,
+        )
+        b_ov.callback = self._switch("overview")  # type: ignore[method-assign]
+        b_ft.callback = self._switch("features")  # type: ignore[method-assign]
+        b_sy.callback = self._switch("system")  # type: ignore[method-assign]
+
+        links = discord.ui.ActionRow(
+            discord.ui.Button(label="GitHub", url="https://github.com/ItzPhantomm/lit"),
+            discord.ui.Button(label=f"by {OWNER_NAME}", url=PROFILE_URL),
+        )
+        if app_id:
+            links.add_item(
+                discord.ui.Button(
+                    label="Add to My Apps",
+                    url=f"https://discord.com/oauth2/authorize?client_id={app_id}&integration_type=1&scope=applications.commands",
+                )
+            )
+
+        header: discord.ui.Item = (
+            discord.ui.Section(
+                discord.ui.TextDisplay(f"### About {bot_name}"),
+                discord.ui.TextDisplay(f"-# best user-install bot out there · v{ver}"),
+                accessory=discord.ui.Thumbnail(thumb),
+            )
+            if thumb
+            else discord.ui.TextDisplay(f"### About {bot_name}\n-# best user-install bot out there · v{ver}")
+        )
+
+        self.add_item(
+            discord.ui.Container(
+                header,
+                discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
+                discord.ui.TextDisplay(body),
+                discord.ui.ActionRow(b_ov, b_ft, b_sy),
+                links,
+                discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
+                discord.ui.TextDisplay(watermark_line("always here for yappers")),
+                accent_color=COLOR_BASE,
+            )
+        )
+
+    def _switch(self, tab: str):
+        async def _cb(interaction: discord.Interaction) -> None:
+            self.tab = tab
+            self._build()
+            await interaction.response.edit_message(view=self)
+
+        return _cb
+
+
 class MetaCog(commands.Cog):
     def __init__(self, bot: LitBot) -> None:
         self.bot = bot
+
+    @app_commands.command(name="aboutme", description="Meet lit — interactive overview, features & system stats")
+    @app_commands.allowed_installs(guilds=True, users=True)
+    @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+    async def aboutme(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_message(view=_AboutMeView(self.bot))
 
     @app_commands.command(name="credit", description="Show the developer and binary integrity of lit")
     @app_commands.allowed_installs(guilds=True, users=True)
