@@ -22,6 +22,15 @@ if TYPE_CHECKING:
     from core.bot import LitBot
 
 
+def _fmt_date(raw: str) -> str:
+    try:
+        import datetime as dt
+
+        return dt.date.fromisoformat(raw).strftime("%b %d, %Y")
+    except Exception:
+        return raw
+
+
 class _ChangelogView(discord.ui.LayoutView):
     def __init__(self, releases: list[dict[str, Any]], active_ver: str) -> None:
         super().__init__(timeout=180)
@@ -34,21 +43,21 @@ class _ChangelogView(discord.ui.LayoutView):
         self.clear_items()
         rel = self.releases[self.index]
         ver = str(rel.get("version", "0.0.0"))
-        date = str(rel.get("date", "—"))
+        date = _fmt_date(str(rel.get("date", "—")))
         title = str(rel.get("title", "Release"))
         changes = rel.get("changes") or []
-        bullet_block = "\n".join(f"• {c}" for c in changes) if changes else "No changelog entries."
+        bullet_block = "\n".join(f"•  {c}" for c in changes) if changes else "No notes for this release."
 
         options = [
             discord.SelectOption(
-                label=f"v{r.get('version')} — {trunc(str(r.get('title', 'Release')), 50)}",
-                description=str(r.get("date", "")),
+                label=f"v{r.get('version')} — {trunc(str(r.get('title', 'Release')), 55)}",
+                description=_fmt_date(str(r.get("date", ""))),
                 value=str(i),
                 default=(i == self.index),
             )
             for i, r in enumerate(self.releases[:25])
         ]
-        select = discord.ui.Select(placeholder="Select version…", options=options)
+        select = discord.ui.Select(placeholder="Browse versions", options=options)
         select.callback = self._on_select  # type: ignore[method-assign]
 
         prev_btn = discord.ui.Button(label="‹", style=discord.ButtonStyle.secondary, disabled=self.index <= 0)
@@ -61,17 +70,22 @@ class _ChangelogView(discord.ui.LayoutView):
         prev_btn.callback = self._on_prev  # type: ignore[method-assign]
         next_btn.callback = self._on_next  # type: ignore[method-assign]
 
-        is_current = "  *(installed)*" if ver == self.active_ver else ""
+        tag = "current" if ver == self.active_ver else "older"
+        nav = discord.ui.ActionRow(
+            prev_btn,
+            pos_btn,
+            next_btn,
+            discord.ui.Button(label="GitHub", url="https://github.com/ItzPhantomm/lit"),
+        )
         container = discord.ui.Container(
-            discord.ui.TextDisplay(f"### {BOT_NAME} · v{ver}{is_current}"),
-            discord.ui.TextDisplay(f"**{title}**\n-# released `{date}`"),
+            discord.ui.TextDisplay(f"### v{ver} — {title}\n-# {date}  ·  {tag}"),
             discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
             discord.ui.TextDisplay(trunc(bullet_block, 3000)),
             discord.ui.ActionRow(select),
-            discord.ui.ActionRow(prev_btn, pos_btn, next_btn),
+            nav,
             discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
-            discord.ui.TextDisplay(watermark_line(f"installed v{self.active_ver}")),
-            accent_color=COLOR_OK if ver == self.active_ver else COLOR_BASE,
+            discord.ui.TextDisplay(watermark_line(f"running v{self.active_ver}")),
+            accent_color=COLOR_BASE,
         )
         self.add_item(container)
 

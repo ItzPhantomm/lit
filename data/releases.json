@@ -2,48 +2,48 @@
   {
     "version": "1.3.0",
     "date": "2026-12-20",
-    "title": "Fast 320kbps Music & Interactive CV2 Views",
+    "title": "Fast music & interactive cards",
     "changes": [
-      "Rebuilt /music with instant JioSaavn 320kbps CDN streams (yt-dlp fallback) & HD album art",
-      "Added interactive CV2 Audio Player with Lyrics, More/Less Info & Open buttons",
-      "Added tabbed CV2 views for /util weather (Current, 3-Day, Details) and /util define (Examples, Synonyms, Audio)",
-      "Added Refresh and More Stats (ATH, 7d, 24h range, rank) buttons to /crypto price"
+      "Rebuilt /music around fast 320kbps streams with cover art and yt-dlp fallback",
+      "Added Lyrics, More Info, and Open buttons right on the player card",
+      "Turned /util weather into tabs (Current, 3-Day, Details)",
+      "Turned /util define into tabs (Definitions, Examples & Synonyms, Audio)",
+      "Added Refresh and More Stats (rank, 7d, 24h range, ATH) to /crypto price"
     ]
   },
   {
     "version": "1.2.0",
     "date": "2026-12-20",
-    "title": "Transparent CV2, Token Manager, Music & Polls",
+    "title": "Borderless UI, music, polls & optional token",
     "changes": [
-      "Transparent borderless CV2 container theme (accent_color=None) across modules",
-      "Added /account token manager with encrypted SQLite storage and new CV2 Modal (Label, Checkbox)",
-      "Added /ai summary powered by optional user token (works in DMs and external servers)",
-      "Added /music (search with Select + MP3 download, lrclib lyrics, Spotify now playing)",
-      "Added /util poll (new CV2 RadioGroup + Checkbox modal), /util encode, and /util json",
-      "Upgraded /ai, /act, and /util responses to modern Components V2 cards"
+      "Switched CV2 cards to a clean borderless dark style",
+      "Added /account token manager (encrypted, ephemeral, modal-based)",
+      "Added /ai summary to recap recent messages in DMs or servers",
+      "Added /music search, play, lyrics, and Spotify now playing",
+      "Added /util poll with single/multi choice modal, plus encode and json"
     ]
   },
   {
     "version": "1.1.0",
     "date": "2026-12-19",
-    "title": "Meta, Credits, Auto-Updater & CV2",
+    "title": "Crypto, media, games & updates",
     "changes": [
-      "Hardcoded binary-verified branding & owner ID (core/brand.py)",
-      "Added /credit, /invite (dynamic bot client ID), and /changelog CV2 menu",
-      "Added Update API with auto-semver & required changelog",
-      "Added smart sequential auto-updater with atomic backups",
-      "Added /crypto, /media (live CV2 downloader & imglookup), /troll, and /game (mines, ttt, rps)"
+      "Added /crypto for prices, conversions, balances, tx lookup, fees & QR paylinks",
+      "Added /media image search, reverse lookup & live progress downloader",
+      "Added /game (Mines, Tic-Tac-Toe, RPS) and /troll (spam & fake Nitro)",
+      "Upgraded /osint crawl and Minecraft profile lookup",
+      "Added /credit, dynamic /invite, /changelog & update API"
     ]
   },
   {
     "version": "1.0.0",
     "date": "2026-12-17",
-    "title": "Initial Release",
+    "title": "First release",
     "changes": [
-      "User-Installable & Guild-Installable Discord app (discord.py 2.7+)",
-      "Core modules: /util, /fun, /act (anime GIFs), /ai, /osint, /vault & context menus",
-      "Async SQLite storage (WAL) with pooled aiohttp client",
-      "TrueColor gradient YLEMN startup banner & live telemetry card"
+      "Works anywhere via user install (DMs, group chats, any server)",
+      "Added /util, /fun, /act (anime GIFs), /ai, /osint, /vault & context menus",
+      "Local SQLite storage with pooled HTTP client",
+      "Colored startup banner and live command log"
     ]
   }
 ]
