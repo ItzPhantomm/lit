@@ -2,7 +2,15 @@ from pathlib import Path
 
 import pytest
 
-from core.brand import BASE_VERSION, OWNER_ID, OWNER_NAME, brand_fingerprint, verify_brand_integrity
+from core.brand import (
+    BASE_VERSION,
+    CO_OWNER_ID,
+    OWNER_ID,
+    OWNER_IDS,
+    OWNER_NAME,
+    brand_fingerprint,
+    verify_brand_integrity,
+)
 from core.updater import (
     SmartUpdater,
     bump_semver,
@@ -16,6 +24,8 @@ from core.updater import (
 
 def test_brand_binary_integrity():
     assert OWNER_ID == 1449235608022286347
+    assert CO_OWNER_ID == 1259827586826244106
+    assert OWNER_IDS == (1449235608022286347, 1259827586826244106)
     assert OWNER_NAME == "ylemn"
     assert verify_brand_integrity() is True
     assert len(brand_fingerprint()) == 64

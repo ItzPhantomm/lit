@@ -10,6 +10,9 @@ from discord.ext import commands
 
 from core.brand import (
     BOT_NAME,
+    CO_OWNER_ID,
+    CO_OWNER_NAME,
+    CO_PROFILE_URL,
     OWNER_ID,
     OWNER_NAME,
     PROFILE_URL,
@@ -151,23 +154,21 @@ class _AboutMeView(discord.ui.LayoutView):
 
         if self.tab == "overview":
             body = (
-                f"Hey — I'm **{bot_name}**, a lightweight user-install Discord app built to live everywhere you do: "
-                f"DMs, group chats, and servers.\n\n"
-                f"**Developer:** [{OWNER_NAME}]({PROFILE_URL}) (`{OWNER_ID}`)\n"
-                f"**Version:** `v{ver}`  ·  **Integrity:** `{'✓ verified' if verified else '✗ mismatch'}`\n"
-                f"**Uptime:** `{self._uptime()}`  ·  **Ping:** `{lat}ms`  ·  **Commands:** `{self.bot.synced_count}`\n"
-                f"**Users:** `{self.user_installs:,}`  ·  **Servers:** `{self.server_count:,}`  ·  **Members:** `{self.member_count:,}`"
+                f"Hey — I'm **{bot_name}**, a lightweight user-install app built to live everywhere you do: "
+                f"*DMs, group chats, and servers.*\n\n"
+                f"**Owners** — [{OWNER_NAME}]({PROFILE_URL}) & [{CO_OWNER_NAME}]({CO_PROFILE_URL})\n"
+                f"**Reach** — **{self.user_installs:,}** users · **{self.server_count:,}** servers · **{self.member_count:,}** members\n"
+                f"**Live** — **{self._uptime()}** uptime · **{lat}ms** ping · **{self.bot.synced_count}** global commands\n"
+                f"-# v{ver} · integrity {'verified' if verified else 'mismatch'}"
             )
         elif self.tab == "features":
             body = (
                 "**Everyday & Utility**\n"
-                "`/util` userinfo, weather, define, translate, color, poll, encode, json, remind\n\n"
+                "-# Profiles, weather, dictionary, translate, colors, polls, reminders, QR & dev tools\n\n"
                 "**Music & Media**\n"
-                "`/music` VC player with live Hinglish/English synced lyrics & Audio FX modal\n"
-                "`/media` image search, reverse lookup & live progress downloader\n\n"
-                "**Fun, Games & Tools**\n"
-                "`/fun` · `/act` (anime GIFs) · `/game` (Mines, TTT, RPS) · `/troll`\n"
-                "`/crypto` · `/osint` (incl. site crawler & Minecraft) · `/vault` · `/ai` · `/suggest`"
+                "-# Voice player with live Hinglish/English synced lyrics, Audio FX modal, Last.fm & yt-dlp repost\n\n"
+                "**Fun, Economy & Tools**\n"
+                "-# Meme Lab, cross-server wallet & Mines wagering, anime actions, crypto, OSINT crawler & OCR"
             )
         else:
             fp = brand_fingerprint()[:16]
@@ -176,11 +177,11 @@ class _AboutMeView(discord.ui.LayoutView):
                 1 for s in getattr(music_cog, "sessions", {}).values() if getattr(s, "vc", None) and s.vc.is_connected()
             )
             body = (
-                f"**Runtime:** `Python {platform.python_version()}` · `discord.py {discord.__version__}`\n"
-                f"**Host:** `{platform.system()} {platform.release()}`\n"
-                f"**Storage:** `SQLite WAL`  ·  **Voice Sessions:** `{active_vc}`\n"
-                f"**Modules:** `{len(self.bot.cogs)}` loaded  ·  **Fingerprint:** `{fp}`\n"
-                f"**Presence:** `Mobile Online` · rotating rich activity"
+                f"**Runtime** — Python *{platform.python_version()}* · discord.py *{discord.__version__}*\n"
+                f"**Host** — {platform.system()} {platform.release()}\n"
+                f"**Storage** — SQLite WAL · **{active_vc}** active voice session{'s' if active_vc != 1 else ''}\n"
+                f"**Modules** — **{len(self.bot.cogs)}** loaded · signature *{fp}*\n"
+                f"-# Mobile online presence with rotating rich activity"
             )
 
         b_ov = discord.ui.Button(
@@ -268,38 +269,58 @@ class MetaCog(commands.Cog):
             )
         )
 
-    @app_commands.command(name="credit", description="Show the developer and binary integrity of lit")
+    @app_commands.command(name="credit", description="Meet the owners and developers behind lit")
     @app_commands.allowed_installs(guilds=True, users=True)
     @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
     async def credit(self, interaction: discord.Interaction) -> None:
         verified = verify_brand_integrity()
         fp = brand_fingerprint()[:16]
         ver = current_version()
-        body = (
-            f"**Developer:** [{OWNER_NAME}]({PROFILE_URL}) (`{OWNER_ID}`)\n"
-            f"**Bot:** `{BOT_NAME}` · `v{ver}`\n"
-            f"**Binary Integrity:** `{'✓ verified' if verified else '✗ mismatch'}` · `{fp}`\n"
-            f"**Stack:** `discord.py {discord.__version__}` · `Components V2` · `SQLite WAL`"
+
+        owner_line = f"**[{OWNER_NAME}]({PROFILE_URL})** — *Creator & Lead Developer*\n-# {OWNER_ID}"
+        co_owner_line = f"**[{CO_OWNER_NAME}]({CO_PROFILE_URL})** — *Co-Owner*\n-# {CO_OWNER_ID}"
+        meta_line = (
+            f"**{BOT_NAME}** v{ver} · *{'integrity verified' if verified else 'integrity mismatch'}*\n"
+            f"-# Powered by discord.py {discord.__version__}, Components V2 & SQLite WAL · {fp}"
         )
-        row = discord.ui.ActionRow(
-            discord.ui.Button(label=f"{OWNER_NAME}'s Profile", url=PROFILE_URL),
-        )
+
         thumb: str | None = None
         try:
             owner = self.bot.get_user(OWNER_ID) or await self.bot.fetch_user(OWNER_ID)
             thumb = owner.display_avatar.with_size(256).url
         except Exception:
             pass
-        await interaction.response.send_message(
-            view=cv2_card(
-                f"{BOT_NAME} · Credits",
-                body,
-                color=COLOR_OK if verified else 0xE5484D,
-                thumbnail_url=thumb,
-                action_row=row,
-                footer=f"v{ver}",
+
+        header: discord.ui.Item = (
+            discord.ui.Section(
+                discord.ui.TextDisplay(f"### {BOT_NAME} · Credits"),
+                discord.ui.TextDisplay("-# Built with care, zero clutter."),
+                accessory=discord.ui.Thumbnail(thumb),
+            )
+            if thumb
+            else discord.ui.TextDisplay(f"### {BOT_NAME} · Credits\n-# Built with care, zero clutter.")
+        )
+
+        view = discord.ui.LayoutView(timeout=180)
+        view.add_item(
+            discord.ui.Container(
+                header,
+                discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
+                discord.ui.TextDisplay(f"{owner_line}\n\n{co_owner_line}"),
+                discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
+                discord.ui.TextDisplay(meta_line),
+                discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
+                discord.ui.TextDisplay(watermark_line(f"v{ver}")),
+                accent_color=COLOR_BASE if verified else 0xE5484D,
             )
         )
+        links = discord.ui.ActionRow(
+            discord.ui.Button(label=OWNER_NAME, url=PROFILE_URL),
+            discord.ui.Button(label=CO_OWNER_NAME, url=CO_PROFILE_URL),
+            discord.ui.Button(label="GitHub", url="https://github.com/ItzPhantomm/lit"),
+        )
+        view.add_item(links)
+        await interaction.response.send_message(view=view)
 
     @app_commands.command(name="invite", description="Get the invite link for this running lit instance")
     @app_commands.allowed_installs(guilds=True, users=True)

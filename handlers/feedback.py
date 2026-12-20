@@ -7,7 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from core.brand import BOT_NAME, OWNER_ID, OWNER_NAME, PROFILE_URL, watermark_line
+from core.brand import BOT_NAME, OWNER_IDS, OWNER_NAME, PROFILE_URL, watermark_line
 from core.ui import COLOR_BASE, COLOR_ERR, COLOR_OK, cv2_card, cv2_err, trunc
 
 if TYPE_CHECKING:
@@ -23,7 +23,7 @@ _KIND_LABELS = {
 
 
 def _can_review(interaction: discord.Interaction) -> bool:
-    if interaction.user.id == OWNER_ID:
+    if interaction.user.id in OWNER_IDS:
         return True
     if isinstance(interaction.user, discord.Member):
         perms = interaction.user.guild_permissions
