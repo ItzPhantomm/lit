@@ -19,6 +19,8 @@ async def _run() -> None:
     )
     if level > logging.DEBUG:
         logging.getLogger("discord").setLevel(logging.ERROR)
+        logging.getLogger("discord.voice_client").setLevel(logging.WARNING)
+        logging.getLogger("discord.player").setLevel(logging.WARNING)
 
     bot = LitBot(config)
     async with bot:

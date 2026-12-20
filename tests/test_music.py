@@ -1,4 +1,4 @@
-from handlers.music import _build_af, _parse_lrc, _synced_window
+from handlers.music import _build_af, _parse_lrc, _synced_window, _to_latin
 
 
 def test_parse_lrc_and_synced_window():
@@ -29,3 +29,12 @@ def test_build_af_filters():
     assert "equalizer=f=55" in af
     assert "aecho=" in af
     assert "volume=1.20" in af
+
+
+def test_to_latin_hinglish():
+    out = _to_latin("मेरा दिल तेरे लिए")
+    assert all(ord(c) < 128 or c in "’‘“”—–…" for c in out)
+    assert "mera" in out.lower()
+    assert "dil" in out.lower()
+    assert "tere" in out.lower()
+    assert _to_latin("Hello world ♪") == "Hello world"

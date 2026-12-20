@@ -5,6 +5,7 @@ import datetime as dt
 import html
 import io
 import json
+import logging
 import re
 import shutil
 import tempfile
@@ -17,10 +18,12 @@ from discord import app_commands
 from discord.ext import commands
 
 from core.brand import watermark_line
-from core.ui import COLOR_BASE, COLOR_OK, cv2_card, cv2_err, trunc
+from core.ui import COLOR_BASE, cv2_card, cv2_err, trunc
 
 if TYPE_CHECKING:
     from core.bot import LitBot
+
+log = logging.getLogger("lit.music")
 
 _MAX_UPLOAD = 24 * 1024 * 1024
 _SAAVN_SEARCH = "https://jiosaavn-api-privatecvc2.vercel.app/search/songs"
@@ -42,6 +45,72 @@ _FX_LABELS = {
     "vaporwave": "Vaporwave",
     "8d": "8D Audio",
 }
+
+# Devanagari -> Hinglish (Latin letters only) tables
+_DEVA_VOWELS = {
+    "अ": "a", "आ": "aa", "इ": "i", "ई": "ee", "उ": "u", "ऊ": "oo",
+    "ऋ": "ri", "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au",
+}
+_DEVA_MATRAS = {
+    "ा": "aa", "ि": "i", "ी": "ee", "ु": "u", "ू": "oo",
+    "ृ": "ri", "े": "e", "ै": "ai", "ो": "o", "ौ": "au",
+    "ं": "n", "ँ": "n", "ः": "h", "्": "",
+}
+_DEVA_CONS = {
+    "क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "ng",
+    "च": "ch", "छ": "chh", "ज": "j", "झ": "jh", "ञ": "ny",
+    "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh", "ण": "n",
+    "त": "t", "थ": "th", "द": "d", "ध": "dh", "न": "n",
+    "प": "p", "फ": "ph", "ब": "b", "भ": "bh", "म": "m",
+    "य": "y", "र": "r", "ल": "l", "व": "v",
+    "श": "sh", "ष": "sh", "स": "s", "ह": "h",
+    "क़": "q", "ख़": "kh", "ग़": "gh", "ज़": "z", "ड़": "r", "ढ़": "rh", "फ़": "f",
+    "ळ": "l", "।": ".", "॥": ".",
+}
+_DEVA_DIGITS = {chr(0x0966 + i): str(i) for i in range(10)}
+
+
+def _to_latin(text: str) -> str:
+    """Transliterate Devanagari to Hinglish and strip non-Latin scripts."""
+    if not any("\u0900" <= ch <= "\u097f" for ch in text):
+        # Keep standard ASCII/Latin + common punctuation
+        return re.sub(r"[^\x20-\x7e\u00c0-\u024f’‘“”—–…]+", "", text).strip()
+
+    out: list[str] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        # Handle nukta digraphs
+        if i + 1 < n and text[i + 1] == "\u093c" and (ch + "\u093c") in _DEVA_CONS:
+            ch = ch + "\u093c"
+            i += 1
+        if ch in _DEVA_CONS:
+            base = _DEVA_CONS[ch]
+            nxt = text[i + 1] if i + 1 < n else ""
+            if nxt in _DEVA_MATRAS:
+                out.append(base + _DEVA_MATRAS[nxt])
+                i += 2
+                continue
+            # Drop inherent schwa at word end
+            if nxt == "" or nxt.isspace() or not ("\u0900" <= nxt <= "\u097f"):
+                out.append(base)
+            else:
+                out.append(base + "a")
+        elif ch in _DEVA_VOWELS:
+            out.append(_DEVA_VOWELS[ch])
+        elif ch in _DEVA_MATRAS:
+            out.append(_DEVA_MATRAS[ch])
+        elif ch in _DEVA_DIGITS:
+            out.append(_DEVA_DIGITS[ch])
+        elif ch == "\u093c":
+            pass
+        else:
+            out.append(ch)
+        i += 1
+    cleaned = "".join(out)
+    cleaned = re.sub(r"[^\x20-\x7e\u00c0-\u024f’‘“”—–…]+", "", cleaned)
+    return re.sub(r"\s{2,}", " ", cleaned).strip()
 
 
 def _fmt_dur(sec: Any) -> str:
@@ -70,7 +139,7 @@ def _parse_lrc(lrc: str) -> list[tuple[float, str]]:
         if not m:
             continue
         ts = int(m.group(1)) * 60 + float(m.group(2))
-        txt = m.group(3).strip()
+        txt = _to_latin(m.group(3).strip())
         if txt:
             lines.append((ts, txt))
     return sorted(lines, key=lambda x: x[0])
@@ -139,9 +208,6 @@ async def _fetch_saavn_tracks(bot: LitBot, query: str, limit: int = 5) -> list[d
                     "language": _clean_text(item.get("language") or "—").title(),
                     "label": _clean_text(item.get("label") or "—"),
                     "plays": item.get("playCount"),
-                    "explicit": bool(int(item.get("explicitContent") or 0))
-                    if str(item.get("explicitContent", "")).isdigit()
-                    else False,
                     "thumb": thumb if str(thumb).startswith("http") else None,
                     "page_url": _clean_text(item.get("url") or ""),
                     "stream_url": dl_url,
@@ -190,7 +256,6 @@ async def _fetch_ytdlp_tracks(query: str, limit: int = 5) -> list[dict[str, Any]
                     "language": "—",
                     "label": "YouTube",
                     "plays": obj.get("view_count"),
-                    "explicit": False,
                     "thumb": thumb if str(thumb).startswith("http") else None,
                     "page_url": url,
                     "stream_url": "",
@@ -204,28 +269,39 @@ async def _fetch_ytdlp_tracks(query: str, limit: int = 5) -> list[dict[str, Any]
         return []
 
 
-async def _resolve_stream_url(track: dict[str, Any]) -> str:
-    if track.get("stream_url"):
-        return str(track["stream_url"])
+async def _resolve_local_audio(bot: LitBot, track: dict[str, Any], tmpdir: str) -> str:
+    """Download track to a local file so FFmpeg decodes/seeks reliably with zero HTTP silence."""
+    dl_url = str(track.get("download_url") or "")
+    if dl_url.startswith("http"):
+        raw = await bot.web.get_bytes(dl_url, max_bytes=_MAX_UPLOAD)
+        ext = "mp4" if dl_url.endswith(".mp4") else "m4a"
+        out = Path(tmpdir) / f"audio.{ext}"
+        out.write_bytes(raw)
+        return str(out)
+
     target = str(track.get("page_url") or "")
     if not target or not shutil.which("yt-dlp"):
-        raise RuntimeError("Could not resolve audio stream URL.")
+        raise RuntimeError("Could not resolve audio source.")
+    out_tpl = str(Path(tmpdir) / "audio.%(ext)s")
     proc = await asyncio.create_subprocess_exec(
         "yt-dlp",
         "--no-playlist",
-        "-g",
+        "--max-filesize",
+        "24M",
         "-f",
-        "bestaudio[ext=m4a]/bestaudio/best",
+        "bestaudio[ext=m4a][filesize<24M]/bestaudio[filesize<24M]/best[filesize<24M]",
+        "-o",
+        out_tpl,
         target,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=25)
-    url = (stdout or b"").decode(errors="replace").strip().splitlines()
-    if proc.returncode != 0 or not url:
-        raise RuntimeError("Failed to extract direct audio stream.")
-    track["stream_url"] = url[0]
-    return url[0]
+    _, stderr = await asyncio.wait_for(proc.communicate(), timeout=45)
+    files = [p for p in Path(tmpdir).iterdir() if p.is_file()]
+    if proc.returncode != 0 or not files:
+        err = (stderr or b"").decode(errors="replace").strip()[-240:]
+        raise RuntimeError(err or "Failed to fetch audio.")
+    return str(max(files, key=lambda p: p.stat().st_size))
 
 
 async def _fetch_lyrics_bundle(
@@ -246,39 +322,41 @@ async def _fetch_lyrics_bundle(
 
     synced = _parse_lrc(str(match.get("syncedLyrics") or ""))
     plain_raw = str(match.get("plainLyrics") or "").strip()
-    if not plain_raw and synced:
-        plain_raw = "\n".join(line for _, line in synced)
+    if plain_raw:
+        plain_latin = "\n".join(filter(None, (_to_latin(l) for l in plain_raw.splitlines())))
+    elif synced:
+        plain_latin = "\n".join(line for _, line in synced)
+    else:
+        plain_latin = ""
 
     pages: list[str] = []
     buf = ""
-    for para in plain_raw.split("\n\n"):
-        if len(buf) + len(para) + 2 > 1400 and buf:
+    for line in plain_latin.splitlines():
+        if len(buf) + len(line) + 1 > 1200 and buf:
             pages.append(buf.strip())
-            buf = para
+            buf = line
         else:
-            buf = f"{buf}\n\n{para}" if buf else para
+            buf = f"{buf}\n{line}" if buf else line
     if buf.strip():
         pages.append(buf.strip())
     if not pages:
         pages = ["No lyrics text available."]
     return (
-        str(match.get("trackName") or query),
-        str(match.get("artistName") or "Unknown"),
+        _to_latin(str(match.get("trackName") or query)) or query,
+        _to_latin(str(match.get("artistName") or "Unknown")) or "Unknown",
         synced,
         pages[:10],
     )
 
 
-class _AudioFXModal(discord.ui.Modal, title="Audio Effects & Customization"):
+class _AudioFXModal(discord.ui.Modal, title="Audio Effects"):
     def __init__(self, session: _GuildMusicSession) -> None:
         super().__init__(timeout=180)
         self.session = session
 
         self.preset_radio = discord.ui.RadioGroup(
             options=[
-                discord.RadioGroupOption(
-                    label=label, value=key, default=(session.preset == key)
-                )
+                discord.RadioGroupOption(label=label, value=key, default=(session.preset == key))
                 for key, label in _FX_LABELS.items()
             ]
         )
@@ -301,22 +379,20 @@ class _AudioFXModal(discord.ui.Modal, title="Audio Effects & Customization"):
         )
         self.volume_in = discord.ui.TextInput(
             default=str(session.volume),
-            placeholder="10 to 200 (default 100)",
+            placeholder="10–200 (default 100)",
             max_length=3,
             required=True,
         )
 
         self.add_item(discord.ui.Label(text="Preset", component=self.preset_radio))
-        self.add_item(discord.ui.Label(text="Additional Effects", component=self.extras_group))
-        self.add_item(
-            discord.ui.Label(text="Volume (%)", description="10–200%", component=self.volume_in)
-        )
+        self.add_item(discord.ui.Label(text="Filters", component=self.extras_group))
+        self.add_item(discord.ui.Label(text="Volume (%)", component=self.volume_in))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         raw_vol = self.volume_in.value.strip()
         if not raw_vol.isdigit() or not (10 <= int(raw_vol) <= 200):
             await interaction.response.send_message(
-                view=cv2_err("Volume must be a number between `10` and `200`."), ephemeral=True
+                view=cv2_err("Volume must be between `10` and `200`."), ephemeral=True
             )
             return
         self.session.preset = self.preset_radio.value or "normal"
@@ -324,7 +400,7 @@ class _AudioFXModal(discord.ui.Modal, title="Audio Effects & Customization"):
         self.session.volume = int(raw_vol)
         await interaction.response.defer()
         await self.session.restart_with_fx()
-        await self.session.refresh_message()
+        await self.session.refresh_all()
 
 
 class _GuildMusicSession:
@@ -334,7 +410,10 @@ class _GuildMusicSession:
         self.vc: discord.VoiceClient | None = None
         self.queue: list[dict[str, Any]] = []
         self.current: dict[str, Any] | None = None
-        self.message: discord.Message | None = None
+        self.local_file: str | None = None
+        self._tmpdir: str | None = None
+        self.player_msg: discord.Message | None = None
+        self.lyrics_msg: discord.Message | None = None
         self.started_at = 0.0
         self.paused_at: float | None = None
         self.seek_offset = 0.0
@@ -356,23 +435,35 @@ class _GuildMusicSession:
             return max(0.0, self.seek_offset + (self.paused_at - self.started_at))
         return max(0.0, self.seek_offset + (time.monotonic() - self.started_at))
 
-    def _make_source(self, stream_url: str, start_sec: float = 0.0) -> discord.FFmpegPCMAudio:
-        before = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
-        if start_sec > 1.0:
-            before += f" -ss {start_sec:.1f}"
+    def _cleanup_tmp(self) -> None:
+        if self._tmpdir:
+            shutil.rmtree(self._tmpdir, ignore_errors=True)
+            self._tmpdir = None
+        self.local_file = None
+
+    def _make_source(self, filepath: str, start_sec: float = 0.0) -> discord.FFmpegPCMAudio:
+        before = f"-ss {start_sec:.1f}" if start_sec > 1.0 else None
         af = _build_af(self.preset, self.extras, self.volume)
         opts = f'-vn -af "{af}"' if af else "-vn"
-        return discord.FFmpegPCMAudio(stream_url, before_options=before, options=opts)
+        return discord.FFmpegPCMAudio(filepath, before_options=before, options=opts)
 
     async def start_track(self, track: dict[str, Any], *, seek: float = 0.0) -> None:
         if not self.vc or not self.vc.is_connected():
+            log.warning("start_track called with disconnected vc (guild=%s)", self.guild_id)
             return
+
+        if not discord.opus.is_loaded():
+            discord.opus._load_default()
+
         self.current = track
         self.seek_offset = seek
         self.paused_at = None
         self._last_lyric_idx = -999
 
-        if seek == 0.0:
+        if seek == 0.0 or not self.local_file or not Path(self.local_file).exists():
+            self._cleanup_tmp()
+            self._tmpdir = tempfile.mkdtemp(prefix="lit-vc-")
+            self.local_file = await _resolve_local_audio(self.bot, track, self._tmpdir)
             self.synced_lyrics = []
             self.plain_pages = []
             self.lyrics_page = 0
@@ -381,8 +472,7 @@ class _GuildMusicSession:
             if bundle:
                 _, _, self.synced_lyrics, self.plain_pages = bundle
 
-        stream_url = await _resolve_stream_url(track)
-        source = self._make_source(stream_url, start_sec=seek)
+        source = self._make_source(self.local_file, start_sec=seek)
         self.started_at = time.monotonic()
 
         self._suppress_after = True
@@ -390,31 +480,35 @@ class _GuildMusicSession:
             self.vc.stop()
         self._suppress_after = False
 
-        def _after(_err: Exception | None) -> None:
+        def _after(err: Exception | None) -> None:
+            if err:
+                log.error("Voice playback error (guild=%s): %s", self.guild_id, err)
             if self._suppress_after:
                 return
             self.bot.loop.create_task(self._on_track_end())
 
         self.vc.play(source, after=_after)
+        log.info("Playing '%s' in guild=%s (seek=%.1fs, af=%s)", track.get("title"), self.guild_id, seek, _build_af(self.preset, self.extras, self.volume) or "none")
         self._ensure_ticker()
-        await self.refresh_message()
+        await self.refresh_all()
 
     async def restart_with_fx(self) -> None:
         if not self.current or not self.vc or not self.vc.is_connected():
             return
-        pos = self.elapsed()
-        await self.start_track(self.current, seek=pos)
+        await self.start_track(self.current, seek=self.elapsed())
 
     async def _on_track_end(self) -> None:
         if self.queue:
             nxt = self.queue.pop(0)
             try:
                 await self.start_track(nxt)
-            except Exception:
+            except Exception as exc:
+                log.exception("Failed advancing queue: %s", exc)
                 await self._on_track_end()
         else:
             self.current = None
-            await self.refresh_message()
+            self._cleanup_tmp()
+            await self.refresh_all()
 
     def _ensure_ticker(self) -> None:
         if self._ticker is None or self._ticker.done():
@@ -425,21 +519,31 @@ class _GuildMusicSession:
             await asyncio.sleep(2.5)
             if self.paused_at is not None:
                 continue
-            if self.lyrics_mode == "sync":
+            if self.lyrics_msg and self.lyrics_mode == "sync":
                 idx, _ = _synced_window(self.synced_lyrics, self.elapsed())
                 if idx != self._last_lyric_idx or not self.synced_lyrics:
                     self._last_lyric_idx = idx
-                    await self.refresh_message()
-            elif int(self.elapsed()) % 8 == 0:
-                await self.refresh_message()
+                    try:
+                        await self.lyrics_msg.edit(view=_LiveLyricsMenuView(self))
+                    except discord.HTTPException:
+                        pass
+            if self.player_msg and int(self.elapsed()) % 10 == 0:
+                try:
+                    await self.player_msg.edit(view=_PlayerCardView(self))
+                except discord.HTTPException:
+                    pass
 
-    async def refresh_message(self) -> None:
-        if not self.message:
-            return
-        try:
-            await self.message.edit(view=self.build_view())
-        except discord.HTTPException:
-            pass
+    async def refresh_all(self) -> None:
+        if self.player_msg:
+            try:
+                await self.player_msg.edit(view=_PlayerCardView(self))
+            except discord.HTTPException:
+                pass
+        if self.lyrics_msg:
+            try:
+                await self.lyrics_msg.edit(view=_LiveLyricsMenuView(self))
+            except discord.HTTPException:
+                pass
 
     async def stop_all(self) -> None:
         self._suppress_after = True
@@ -450,13 +554,11 @@ class _GuildMusicSession:
         if self.vc and self.vc.is_connected():
             await self.vc.disconnect(force=True)
         self.vc = None
-        await self.refresh_message()
-
-    def build_view(self) -> discord.ui.LayoutView:
-        return _LivePlayerView(self)
+        self._cleanup_tmp()
+        await self.refresh_all()
 
 
-class _LivePlayerView(discord.ui.LayoutView):
+class _PlayerCardView(discord.ui.LayoutView):
     def __init__(self, session: _GuildMusicSession) -> None:
         super().__init__(timeout=None)
         self.session = session
@@ -467,9 +569,9 @@ class _LivePlayerView(discord.ui.LayoutView):
         if not s.current:
             self.add_item(
                 discord.ui.Container(
-                    discord.ui.TextDisplay("### Music Player\n-# Queue finished — nothing playing."),
+                    discord.ui.TextDisplay("### Music\n-# Queue finished."),
                     discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
-                    discord.ui.TextDisplay(watermark_line("idle")),
+                    discord.ui.TextDisplay(watermark_line()),
                     accent_color=COLOR_BASE,
                 )
             )
@@ -481,16 +583,12 @@ class _LivePlayerView(discord.ui.LayoutView):
         dur = float(t["duration"]) if t.get("duration") else 0.0
         el = min(s.elapsed(), dur) if dur else s.elapsed()
         bar = _progress_bar(el / dur) if dur else _progress_bar(0.0)
-        fx_tag = _FX_LABELS.get(s.preset, "Normal")
+        icon = "⏸" if s.paused_at is not None else "▶"
+        fx = _FX_LABELS.get(s.preset, "Normal")
         if s.extras:
-            fx_tag += f" +{len(s.extras)}"
-        state_icon = "⏸" if s.paused_at is not None else "▶"
+            fx += f" +{len(s.extras)}"
 
-        meta = (
-            f"**{artist}**\n"
-            f"{state_icon} `{_fmt_dur(el)}` `{bar}` `{_fmt_dur(dur) if dur else 'live'}`\n"
-            f"-# fx `{fx_tag}` · vol `{s.volume}%` · queue `{len(s.queue)}`"
-        )
+        meta = f"**{artist}**\n{icon} `{_fmt_dur(el)}` `{bar}` `{_fmt_dur(dur) if dur else 'live'}`\n-# {fx} · {s.volume}% · {len(s.queue)} queued"
         thumb = t.get("thumb")
         header: discord.ui.Item = (
             discord.ui.Section(
@@ -502,57 +600,30 @@ class _LivePlayerView(discord.ui.LayoutView):
             else discord.ui.TextDisplay(f"### {title}\n{meta}")
         )
 
-        items: list[discord.ui.Item] = [
-            header,
-            discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
-        ]
-
-        if s.lyrics_mode == "sync":
-            _, lyr_block = _synced_window(s.synced_lyrics, el)
-            items.append(discord.ui.TextDisplay(lyr_block))
-        else:
-            page_txt = s.plain_pages[s.lyrics_page] if s.plain_pages else "No lyrics available."
-            items.append(discord.ui.TextDisplay(trunc(page_txt, 1800)))
-
         b_pause = discord.ui.Button(
             label="Resume" if s.paused_at is not None else "Pause",
-            style=discord.ButtonStyle.primary,
-        )
-        b_skip = discord.ui.Button(label="Skip", style=discord.ButtonStyle.secondary)
-        b_stop = discord.ui.Button(label="Stop", style=discord.ButtonStyle.danger)
-        b_fx = discord.ui.Button(label="Audio FX", style=discord.ButtonStyle.secondary)
-        b_lyr = discord.ui.Button(
-            label="Live Sync" if s.lyrics_mode == "full" else "Full Lyrics",
             style=discord.ButtonStyle.secondary,
         )
+        b_skip = discord.ui.Button(label="Skip", style=discord.ButtonStyle.secondary)
+        b_stop = discord.ui.Button(label="Stop", style=discord.ButtonStyle.secondary)
+        b_fx = discord.ui.Button(label="FX", style=discord.ButtonStyle.secondary)
+        b_lyr = discord.ui.Button(label="Lyrics", style=discord.ButtonStyle.primary)
+
         b_pause.callback = self._on_pause  # type: ignore[method-assign]
         b_skip.callback = self._on_skip  # type: ignore[method-assign]
         b_stop.callback = self._on_stop  # type: ignore[method-assign]
         b_fx.callback = self._on_fx  # type: ignore[method-assign]
-        b_lyr.callback = self._on_lyrics_toggle  # type: ignore[method-assign]
-        items.append(discord.ui.ActionRow(b_pause, b_skip, b_stop, b_fx, b_lyr))
+        b_lyr.callback = self._on_open_lyrics  # type: ignore[method-assign]
 
-        if s.lyrics_mode == "full" and len(s.plain_pages) > 1:
-            b_prev = discord.ui.Button(
-                label="‹", style=discord.ButtonStyle.secondary, disabled=s.lyrics_page <= 0
+        self.add_item(
+            discord.ui.Container(
+                header,
+                discord.ui.ActionRow(b_pause, b_skip, b_stop, b_fx, b_lyr),
+                discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
+                discord.ui.TextDisplay(watermark_line()),
+                accent_color=COLOR_BASE,
             )
-            b_pos = discord.ui.Button(
-                label=f"{s.lyrics_page + 1} / {len(s.plain_pages)}",
-                style=discord.ButtonStyle.secondary,
-                disabled=True,
-            )
-            b_next = discord.ui.Button(
-                label="›",
-                style=discord.ButtonStyle.secondary,
-                disabled=s.lyrics_page >= len(s.plain_pages) - 1,
-            )
-            b_prev.callback = self._on_page(-1)  # type: ignore[method-assign]
-            b_next.callback = self._on_page(1)  # type: ignore[method-assign]
-            items.append(discord.ui.ActionRow(b_prev, b_pos, b_next))
-
-        items.append(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
-        items.append(discord.ui.TextDisplay(watermark_line(f"voice · {t.get('provider', 'saavn')}")))
-        self.add_item(discord.ui.Container(*items, accent_color=COLOR_OK))
+        )
 
     async def _on_pause(self, interaction: discord.Interaction) -> None:
         vc = self.session.vc
@@ -567,7 +638,7 @@ class _LivePlayerView(discord.ui.LayoutView):
             self.session.started_at = time.monotonic()
             self.session.paused_at = None
             vc.resume()
-        await interaction.response.edit_message(view=self.session.build_view())
+        await interaction.response.edit_message(view=_PlayerCardView(self.session))
 
     async def _on_skip(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer()
@@ -580,38 +651,100 @@ class _LivePlayerView(discord.ui.LayoutView):
     async def _on_fx(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_modal(_AudioFXModal(self.session))
 
-    async def _on_lyrics_toggle(self, interaction: discord.Interaction) -> None:
+    async def _on_open_lyrics(self, interaction: discord.Interaction) -> None:
+        self.session.lyrics_mode = "sync" if self.session.synced_lyrics else "full"
+        self.session.lyrics_page = 0
+        await interaction.response.send_message(view=_LiveLyricsMenuView(self.session))
+        self.session.lyrics_msg = await interaction.original_response()
+
+
+class _LiveLyricsMenuView(discord.ui.LayoutView):
+    def __init__(self, session: _GuildMusicSession) -> None:
+        super().__init__(timeout=None)
+        self.session = session
+        self._build()
+
+    def _build(self) -> None:
+        s = self.session
+        if not s.current:
+            self.add_item(
+                discord.ui.Container(
+                    discord.ui.TextDisplay("### Lyrics\n-# Nothing playing."),
+                    discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
+                    discord.ui.TextDisplay(watermark_line()),
+                    accent_color=COLOR_BASE,
+                )
+            )
+            return
+
+        t = s.current
+        title = trunc(str(t.get("title") or "Track"), 100)
+        artist = str(t.get("artist") or "Unknown")
+
+        if s.lyrics_mode == "sync" and s.synced_lyrics:
+            _, body = _synced_window(s.synced_lyrics, s.elapsed())
+            sub = "live sync"
+        else:
+            body = s.plain_pages[s.lyrics_page] if s.plain_pages else "No lyrics found for this track."
+            sub = f"full · {s.lyrics_page + 1}/{max(1, len(s.plain_pages))}"
+
+        b_toggle = discord.ui.Button(
+            label="Full Lyrics" if s.lyrics_mode == "sync" else "Live Sync",
+            style=discord.ButtonStyle.secondary,
+            disabled=not s.synced_lyrics,
+        )
+        b_toggle.callback = self._on_toggle  # type: ignore[method-assign]
+        row = discord.ui.ActionRow(b_toggle)
+        if s.lyrics_mode == "full" and len(s.plain_pages) > 1:
+            bp = discord.ui.Button(
+                label="‹", style=discord.ButtonStyle.secondary, disabled=s.lyrics_page <= 0
+            )
+            bn = discord.ui.Button(
+                label="›",
+                style=discord.ButtonStyle.secondary,
+                disabled=s.lyrics_page >= len(s.plain_pages) - 1,
+            )
+            bp.callback = self._on_page(-1)  # type: ignore[method-assign]
+            bn.callback = self._on_page(1)  # type: ignore[method-assign]
+            row.add_item(bp)
+            row.add_item(bn)
+
+        self.add_item(
+            discord.ui.Container(
+                discord.ui.TextDisplay(f"### {title}\n-# {artist} · {sub}"),
+                discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
+                discord.ui.TextDisplay(trunc(body, 2200)),
+                row,
+                discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
+                discord.ui.TextDisplay(watermark_line()),
+                accent_color=COLOR_BASE,
+            )
+        )
+
+    async def _on_toggle(self, interaction: discord.Interaction) -> None:
         self.session.lyrics_mode = "full" if self.session.lyrics_mode == "sync" else "sync"
         self.session.lyrics_page = 0
-        await interaction.response.edit_message(view=self.session.build_view())
+        await interaction.response.edit_message(view=_LiveLyricsMenuView(self.session))
 
     def _on_page(self, delta: int):
         async def _cb(interaction: discord.Interaction) -> None:
             self.session.lyrics_page = max(
                 0, min(len(self.session.plain_pages) - 1, self.session.lyrics_page + delta)
             )
-            await interaction.response.edit_message(view=self.session.build_view())
+            await interaction.response.edit_message(view=_LiveLyricsMenuView(self.session))
 
         return _cb
 
 
 class _InlineLyricsCard(discord.ui.LayoutView):
-    """Non-ephemeral inline lyrics card with synced/full toggle in the same menu."""
-
     def __init__(
-        self,
-        title: str,
-        artist: str,
-        synced: list[tuple[float, str]],
-        pages: list[str],
-        author_id: int,
+        self, title: str, artist: str, synced: list[tuple[float, str]], pages: list[str]
     ) -> None:
         super().__init__(timeout=300)
         self.title = title
         self.artist = artist
         self.synced = synced
         self.pages = pages
-        self.author_id = author_id
         self.mode = "sync" if synced else "full"
         self.page = 0
         self.started_at = time.monotonic()
@@ -620,13 +753,14 @@ class _InlineLyricsCard(discord.ui.LayoutView):
     def _build(self) -> None:
         self.clear_items()
         if self.mode == "sync" and self.synced:
-            elapsed = time.monotonic() - self.started_at
-            _, body = _synced_window(self.synced, elapsed)
+            _, body = _synced_window(self.synced, time.monotonic() - self.started_at)
+            sub = "synced"
         else:
             body = self.pages[self.page] if self.pages else "No lyrics found."
+            sub = f"{self.page + 1}/{max(1, len(self.pages))}"
 
         b_toggle = discord.ui.Button(
-            label="Full Lyrics" if self.mode == "sync" else "Live Preview",
+            label="Full Lyrics" if self.mode == "sync" else "Live View",
             style=discord.ButtonStyle.secondary,
             disabled=not self.synced,
         )
@@ -634,26 +768,22 @@ class _InlineLyricsCard(discord.ui.LayoutView):
         row = discord.ui.ActionRow(b_toggle)
         if self.mode == "full" and len(self.pages) > 1:
             bp = discord.ui.Button(label="‹", style=discord.ButtonStyle.secondary, disabled=self.page <= 0)
-            bpos = discord.ui.Button(
-                label=f"{self.page + 1} / {len(self.pages)}", style=discord.ButtonStyle.secondary, disabled=True
-            )
             bn = discord.ui.Button(
                 label="›", style=discord.ButtonStyle.secondary, disabled=self.page >= len(self.pages) - 1
             )
             bp.callback = self._on_page(-1)  # type: ignore[method-assign]
             bn.callback = self._on_page(1)  # type: ignore[method-assign]
             row.add_item(bp)
-            row.add_item(bpos)
             row.add_item(bn)
 
         self.add_item(
             discord.ui.Container(
-                discord.ui.TextDisplay(f"### {trunc(self.title, 120)}\n-# {trunc(self.artist, 120)}"),
+                discord.ui.TextDisplay(f"### {trunc(self.title, 120)}\n-# {trunc(self.artist, 120)} · {sub}"),
                 discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
                 discord.ui.TextDisplay(trunc(body, 2200)),
                 row,
                 discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
-                discord.ui.TextDisplay(watermark_line("lrclib")),
+                discord.ui.TextDisplay(watermark_line()),
                 accent_color=COLOR_BASE,
             )
         )
@@ -675,12 +805,7 @@ class _InlineLyricsCard(discord.ui.LayoutView):
 
 class _AudioFileFallbackView(discord.ui.LayoutView):
     def __init__(
-        self,
-        bot: LitBot,
-        track: dict[str, Any],
-        filename: str,
-        size: int,
-        note: str | None = None,
+        self, bot: LitBot, track: dict[str, Any], filename: str, size: int, note: str | None = None
     ) -> None:
         super().__init__(timeout=300)
         self.bot = bot
@@ -688,19 +813,14 @@ class _AudioFileFallbackView(discord.ui.LayoutView):
         self.filename = filename
         self.size = size
         self.note = note
-        self.mode = "player"  # player | full_lyrics
-        self.plain_pages: list[str] = []
-        self.synced: list[tuple[float, str]] = []
-        self.page = 0
         self._build()
 
     def _build(self) -> None:
-        self.clear_items()
         t = self.track
         title = trunc(str(t.get("title") or "Track"), 100)
         artist = str(t.get("artist") or "Unknown")
         dur = _fmt_dur(t.get("duration"))
-        summary = f"**{artist}** · `{dur}` · `{t.get('quality', 'audio')}` · `{self.size / (1024*1024):.2f} MB`"
+        summary = f"**{artist}** · `{dur}` · `{self.size / (1024*1024):.2f} MB`"
         if self.note:
             summary += f"\n-# {self.note}"
 
@@ -714,74 +834,38 @@ class _AudioFileFallbackView(discord.ui.LayoutView):
             if thumb
             else discord.ui.TextDisplay(f"### {title}\n{summary}")
         )
-
-        items: list[discord.ui.Item] = [
-            header,
-            discord.ui.File(f"attachment://{self.filename}"),
-        ]
-        if self.mode == "full_lyrics" and self.plain_pages:
-            items.append(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
-            items.append(discord.ui.TextDisplay(trunc(self.plain_pages[self.page], 1800)))
-
-        b_lyr = discord.ui.Button(
-            label="Hide Lyrics" if self.mode == "full_lyrics" else "Full Lyrics",
-            style=discord.ButtonStyle.secondary,
-        )
+        b_lyr = discord.ui.Button(label="Lyrics", style=discord.ButtonStyle.primary)
         b_lyr.callback = self._on_lyrics  # type: ignore[method-assign]
         row = discord.ui.ActionRow(b_lyr)
-        if self.mode == "full_lyrics" and len(self.plain_pages) > 1:
-            bp = discord.ui.Button(label="‹", style=discord.ButtonStyle.secondary, disabled=self.page <= 0)
-            bn = discord.ui.Button(
-                label="›", style=discord.ButtonStyle.secondary, disabled=self.page >= len(self.plain_pages) - 1
-            )
-            bp.callback = self._on_page(-1)  # type: ignore[method-assign]
-            bn.callback = self._on_page(1)  # type: ignore[method-assign]
-            row.add_item(bp)
-            row.add_item(bn)
         if str(t.get("page_url", "")).startswith("http"):
             row.add_item(discord.ui.Button(label="Open", url=str(t["page_url"])))
-        items.append(row)
-        items.append(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
-        items.append(discord.ui.TextDisplay(watermark_line(str(t.get("provider") or "audio"))))
-        self.add_item(discord.ui.Container(*items, accent_color=COLOR_OK))
+
+        self.add_item(
+            discord.ui.Container(
+                header,
+                discord.ui.File(f"attachment://{self.filename}"),
+                row,
+                discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
+                discord.ui.TextDisplay(watermark_line()),
+                accent_color=COLOR_BASE,
+            )
+        )
 
     async def _on_lyrics(self, interaction: discord.Interaction) -> None:
-        if self.mode == "full_lyrics":
-            self.mode = "player"
-            await interaction.response.edit_message(view=self._rebuild_ret())
+        await interaction.response.defer()
+        q = f"{self.track.get('title', '')} {self.track.get('artist', '')}".strip()
+        bundle = await _fetch_lyrics_bundle(self.bot, q)
+        if not bundle:
+            await interaction.followup.send(view=cv2_err(f"No lyrics found for `{q}`."), ephemeral=True)
             return
-        if not self.plain_pages:
-            await interaction.response.defer()
-            bundle = await _fetch_lyrics_bundle(
-                self.bot, f"{self.track.get('title', '')} {self.track.get('artist', '')}".strip()
-            )
-            if bundle:
-                _, _, self.synced, self.plain_pages = bundle
-            else:
-                self.plain_pages = ["No lyrics found for this track."]
-            self.mode = "full_lyrics"
-            self._build()
-            if interaction.message:
-                await interaction.followup.edit_message(message_id=interaction.message.id, view=self)
-            return
-        self.mode = "full_lyrics"
-        await interaction.response.edit_message(view=self._rebuild_ret())
-
-    def _rebuild_ret(self) -> _AudioFileFallbackView:
-        self._build()
-        return self
-
-    def _on_page(self, delta: int):
-        async def _cb(interaction: discord.Interaction) -> None:
-            self.page = max(0, min(len(self.plain_pages) - 1, self.page + delta))
-            await interaction.response.edit_message(view=self._rebuild_ret())
-
-        return _cb
+        await interaction.followup.send(
+            view=_InlineLyricsCard(bundle[0], bundle[1], bundle[2], bundle[3])
+        )
 
 
 @app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-class MusicCog(commands.GroupCog, group_name="music", group_description="Voice player, synced lyrics, FX & search"):
+class MusicCog(commands.GroupCog, group_name="music", group_description="Voice player, synced lyrics & FX"):
     def __init__(self, bot: LitBot) -> None:
         self.bot = bot
         self.sessions: dict[int, _GuildMusicSession] = {}
@@ -796,52 +880,20 @@ class MusicCog(commands.GroupCog, group_name="music", group_description="Voice p
     async def _send_file_fallback(
         self, interaction: discord.Interaction, track: dict[str, Any], note: str | None = None
     ) -> None:
-        dl_url = str(track.get("download_url") or "")
-        if dl_url.startswith("http"):
-            try:
-                raw = await self.bot.web.get_bytes(dl_url, max_bytes=_MAX_UPLOAD)
-                ext = "m4a" if dl_url.endswith((".mp4", ".m4a")) else "mp3"
-                fn = f"lit-track.{ext}"
-                view = _AudioFileFallbackView(self.bot, track, fn, len(raw), note=note)
-                await interaction.followup.send(view=view, file=discord.File(io.BytesIO(raw), filename=fn))
-                return
-            except Exception:
-                pass
-        target = str(track.get("page_url") or "")
-        if target and shutil.which("yt-dlp"):
-            tmpdir = tempfile.mkdtemp(prefix="lit-mus-")
-            try:
-                out_tpl = str(Path(tmpdir) / "%(id)s.%(ext)s")
-                proc = await asyncio.create_subprocess_exec(
-                    "yt-dlp",
-                    "--no-playlist",
-                    "--max-filesize",
-                    "24M",
-                    "-f",
-                    "bestaudio[ext=m4a][filesize<24M]/bestaudio[filesize<24M]/best[filesize<24M]",
-                    "-o",
-                    out_tpl,
-                    target,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                await asyncio.wait_for(proc.communicate(), timeout=45)
-                files = [p for p in Path(tmpdir).iterdir() if p.is_file()]
-                if files:
-                    audio = max(files, key=lambda p: p.stat().st_size)
-                    fn = f"lit-track.{audio.suffix.lstrip('.') or 'm4a'}"
-                    view = _AudioFileFallbackView(
-                        self.bot, track, fn, audio.stat().st_size, note=note
-                    )
-                    await interaction.followup.send(view=view, file=discord.File(str(audio), filename=fn))
-                    return
-            finally:
-                shutil.rmtree(tmpdir, ignore_errors=True)
-        await interaction.followup.send(
-            view=cv2_err("Could not play in voice or download this track."), ephemeral=True
-        )
+        tmpdir = tempfile.mkdtemp(prefix="lit-mus-")
+        try:
+            fp = await _resolve_local_audio(self.bot, track, tmpdir)
+            size = Path(fp).stat().st_size
+            fn = f"lit-track.{Path(fp).suffix.lstrip('.') or 'm4a'}"
+            view = _AudioFileFallbackView(self.bot, track, fn, size, note=note)
+            await interaction.followup.send(view=view, file=discord.File(fp, filename=fn))
+        except Exception as exc:
+            log.error("Fallback audio failed: %s", exc)
+            await interaction.followup.send(view=cv2_err(f"Could not fetch audio: `{exc}`"), ephemeral=True)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
 
-    @app_commands.command(name="play", description="Play in VC with live synced lyrics & FX (or send audio file)")
+    @app_commands.command(name="play", description="Play a song in VC with live lyrics & audio FX")
     async def play(self, interaction: discord.Interaction, query_or_url: str) -> None:
         await interaction.response.defer()
         if query_or_url.startswith(("http://", "https://")):
@@ -866,7 +918,6 @@ class MusicCog(commands.GroupCog, group_name="music", group_description="Voice p
                 return
             track = tracks[0]
 
-        # Check if bot is in this guild AND caller is in a voice channel
         guild = interaction.guild
         member = interaction.user if isinstance(interaction.user, discord.Member) else (
             guild.get_member(interaction.user.id) if guild else None
@@ -876,68 +927,72 @@ class MusicCog(commands.GroupCog, group_name="music", group_description="Voice p
         if guild and vc_target:
             sess = self._session(guild.id)
             try:
+                if not discord.opus.is_loaded():
+                    discord.opus._load_default()
                 if sess.vc is None or not sess.vc.is_connected():
-                    sess.vc = await vc_target.connect(self_deaf=True)
+                    sess.vc = await vc_target.connect(self_deaf=True, timeout=15.0)
                 elif sess.vc.channel != vc_target:
                     await sess.vc.move_to(vc_target)
             except Exception as exc:
+                log.exception("VC connect failed (guild=%s): %s", guild.id, exc)
                 await self._send_file_fallback(
-                    interaction, track, note=f"Could not join VC ({exc}) — sent inline audio."
+                    interaction, track, note="Could not join VC — playing inline audio instead."
                 )
                 return
 
             if sess.current and (sess.vc.is_playing() or sess.vc.is_paused()):
                 sess.queue.append(track)
-                await sess.refresh_message()
+                await sess.refresh_all()
                 await interaction.followup.send(
                     view=cv2_card(
                         "Queued",
-                        f"**{track['title']}** by *{track['artist']}* (`#{len(sess.queue)}` in queue)",
-                        color=COLOR_OK,
+                        f"**{track['title']}** — {track['artist']} (`#{len(sess.queue)}`)",
+                        color=COLOR_BASE,
                     ),
                     ephemeral=True,
                 )
                 return
 
-            msg = await interaction.followup.send(view=cv2_card("Loading…", f"**{track['title']}**"))
-            sess.message = msg
-            await sess.start_track(track)
+            msg = await interaction.followup.send(
+                view=cv2_card(track["title"], f"-# Preparing audio…", color=COLOR_BASE)
+            )
+            sess.player_msg = msg
+            try:
+                await sess.start_track(track)
+            except Exception as exc:
+                log.exception("start_track failed: %s", exc)
+                await msg.edit(view=cv2_err(f"Playback failed: `{exc}`"))
             return
 
-        # Bot isn't in a server VC (e.g. user-install context or user not in VC)
         has_token = bool(await self.bot.db.get_user_token(interaction.user.id))
         note = (
-            "Bot isn't in a VC here — user token is connected, sending fast inline 320kbps audio."
+            "Inline audio (bot isn't in a VC here)."
             if has_token
-            else "Join a VC in a server with lit for live VC + FX (or connect `/account token`)."
+            else "Join a VC in a server with lit for live voice + FX."
         )
         await self._send_file_fallback(interaction, track, note=note)
 
-    @app_commands.command(name="fx", description="Open the Audio Effects & Customization modal")
+    @app_commands.command(name="fx", description="Audio effects & volume customization")
     async def fx(self, interaction: discord.Interaction) -> None:
         if not interaction.guild or interaction.guild.id not in self.sessions:
-            await interaction.response.send_message(
-                view=cv2_err("Nothing is playing in a voice channel here."), ephemeral=True
-            )
+            await interaction.response.send_message(view=cv2_err("Nothing playing here."), ephemeral=True)
             return
         sess = self.sessions[interaction.guild.id]
         if not sess.current:
-            await interaction.response.send_message(
-                view=cv2_err("Nothing is playing right now."), ephemeral=True
-            )
+            await interaction.response.send_message(view=cv2_err("Nothing playing right now."), ephemeral=True)
             return
         await interaction.response.send_modal(_AudioFXModal(sess))
 
-    @app_commands.command(name="stop", description="Stop playback and leave the voice channel")
+    @app_commands.command(name="stop", description="Stop playback and leave voice")
     async def stop(self, interaction: discord.Interaction) -> None:
         if not interaction.guild or interaction.guild.id not in self.sessions:
             await interaction.response.send_message(view=cv2_err("Not in a voice channel."), ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
         await self.sessions[interaction.guild.id].stop_all()
-        await interaction.followup.send(view=cv2_card("Stopped", "Left the voice channel."), ephemeral=True)
+        await interaction.followup.send(view=cv2_card("Stopped", "Left the voice channel.", color=COLOR_BASE), ephemeral=True)
 
-    @app_commands.command(name="lyrics", description="Synced & full lyrics right in the same menu")
+    @app_commands.command(name="lyrics", description="Synced & full lyrics (English / Hinglish)")
     async def lyrics(self, interaction: discord.Interaction, query: str) -> None:
         await interaction.response.defer()
         bundle = await _fetch_lyrics_bundle(self.bot, query)
@@ -945,7 +1000,7 @@ class MusicCog(commands.GroupCog, group_name="music", group_description="Voice p
             await interaction.followup.send(view=cv2_err(f"No lyrics found for `{query}`."), ephemeral=True)
             return
         await interaction.followup.send(
-            view=_InlineLyricsCard(bundle[0], bundle[1], bundle[2], bundle[3], interaction.user.id)
+            view=_InlineLyricsCard(bundle[0], bundle[1], bundle[2], bundle[3])
         )
 
     @app_commands.command(name="now", description="Show a user's currently playing Spotify track")
@@ -956,7 +1011,7 @@ class MusicCog(commands.GroupCog, group_name="music", group_description="Voice p
         )
         if member is None:
             await interaction.response.send_message(
-                view=cv2_err("Spotify presence is only visible in a server where lit is a member."),
+                view=cv2_err("Spotify presence is only visible in a server with lit."),
                 ephemeral=True,
             )
             return
@@ -982,8 +1037,8 @@ class MusicCog(commands.GroupCog, group_name="music", group_description="Voice p
                 body,
                 thumbnail_url=sp.album_cover_url,
                 action_row=row,
-                color=0x1DB954,
-                footer=f"listening · {member.display_name}",
+                color=COLOR_BASE,
+                footer=member.display_name,
             )
         )
 
