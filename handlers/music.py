@@ -123,9 +123,9 @@ def _fmt_dur(sec: Any) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
-def _progress_bar(ratio: float, width: int = 12) -> str:
-    filled = max(0, min(width, round(max(0.0, min(1.0, ratio)) * width)))
-    return "▰" * filled + "▱" * (width - filled)
+def _progress_bar(ratio: float, width: int = 14) -> str:
+    pos = max(0, min(width - 1, round(max(0.0, min(1.0, ratio)) * (width - 1))))
+    return "━" * pos + "●" + "─" * (width - pos - 1)
 
 
 def _clean_text(val: Any) -> str:
@@ -515,10 +515,12 @@ class _GuildMusicSession:
             self._ticker = self.bot.loop.create_task(self._tick_loop())
 
     async def _tick_loop(self) -> None:
+        last_player_edit = 0.0
         while self.current and self.vc and self.vc.is_connected():
             await asyncio.sleep(2.5)
             if self.paused_at is not None:
                 continue
+            now = time.monotonic()
             if self.lyrics_msg and self.lyrics_mode == "sync":
                 idx, _ = _synced_window(self.synced_lyrics, self.elapsed())
                 if idx != self._last_lyric_idx or not self.synced_lyrics:
@@ -527,7 +529,8 @@ class _GuildMusicSession:
                         await self.lyrics_msg.edit(view=_LiveLyricsMenuView(self))
                     except discord.HTTPException:
                         pass
-            if self.player_msg and int(self.elapsed()) % 10 == 0:
+            if self.player_msg and (now - last_player_edit >= 3.0):
+                last_player_edit = now
                 try:
                     await self.player_msg.edit(view=_PlayerCardView(self))
                 except discord.HTTPException:
@@ -588,7 +591,9 @@ class _PlayerCardView(discord.ui.LayoutView):
         if s.extras:
             fx += f" +{len(s.extras)}"
 
-        meta = f"**{artist}**\n{icon} `{_fmt_dur(el)}` `{bar}` `{_fmt_dur(dur) if dur else 'live'}`\n-# {fx} · {s.volume}% · {len(s.queue)} queued"
+        rem = max(0.0, dur - el) if dur else 0.0
+        time_line = f"{icon} `{_fmt_dur(el)}` `{bar}` `{_fmt_dur(dur)}`  `-{_fmt_dur(rem)}`" if dur else f"{icon} `{_fmt_dur(el)}` `{bar}` `live`"
+        meta = f"**{artist}**\n{time_line}\n-# {fx} · {s.volume}% · {len(s.queue)} queued"
         thumb = t.get("thumb")
         header: discord.ui.Item = (
             discord.ui.Section(

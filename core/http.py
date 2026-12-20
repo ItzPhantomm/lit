@@ -49,10 +49,12 @@ class HttpClient:
     async def get_bytes(self, url: str, max_bytes: int = 10 * 1024 * 1024) -> bytes:
         async with self.session.get(url) as resp:
             resp.raise_for_status()
-            data = await resp.content.read(max_bytes + 1)
-            if len(data) > max_bytes:
-                raise ValueError(f"Response exceeded {max_bytes} bytes")
-            return data
+            buf = bytearray()
+            async for chunk in resp.content.iter_chunked(65536):
+                buf.extend(chunk)
+                if len(buf) > max_bytes:
+                    raise ValueError(f"Response exceeded {max_bytes} bytes")
+            return bytes(buf)
 
     async def unshorten(self, url: str, max_hops: int = 10) -> list[str]:
         """Follow HTTP redirects without downloading response bodies."""
