@@ -11,7 +11,7 @@ import logging
 import random
 import re
 import time
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote, unquote
 
 import discord
@@ -248,6 +248,154 @@ class _PollModal(discord.ui.Modal, title="Create Poll"):
         )
 
 
+class _WeatherView(discord.ui.LayoutView):
+    def __init__(self, city_title: str, data: dict[str, Any]) -> None:
+        super().__init__(timeout=180)
+        self.city_title = city_title
+        self.data = data
+        self.tab = "current"  # current | forecast | details
+        self._build()
+
+    def _build(self) -> None:
+        self.clear_items()
+        cur = (self.data.get("current_condition") or [{}])[0]
+        desc = ((cur.get("weatherDesc") or [{}])[0]).get("value") or "—"
+        if self.tab == "current":
+            body = (
+                f"**Condition:** {desc}\n"
+                f"**Temp:** `{cur.get('temp_C')}°C` (`{cur.get('temp_F')}°F`) · Feels `{cur.get('FeelsLikeC')}°C`\n"
+                f"**Humidity:** `{cur.get('humidity')}%` · **Wind:** `{cur.get('windspeedKmph')} km/h` (`{cur.get('winddir16Point', '—')}`)"
+            )
+        elif self.tab == "forecast":
+            days = self.data.get("weather") or []
+            lines: list[str] = []
+            for d in days[:3]:
+                date = d.get("date", "—")
+                hi = d.get("maxtempC", "—")
+                lo = d.get("mintempC", "—")
+                hourly = d.get("hourly") or []
+                rain = max((int(h.get("chanceofrain", 0)) for h in hourly), default=0)
+                wdesc = ((hourly[len(hourly) // 2].get("weatherDesc") or [{}])[0]).get("value") if hourly else "—"
+                lines.append(f"**{date}** — `{lo}°C` → `{hi}°C` · rain `{rain}%` · {wdesc}")
+            body = "\n".join(lines) or "No forecast available."
+        else:
+            astro = ((self.data.get("weather") or [{}])[0].get("astronomy") or [{}])[0]
+            body = (
+                f"**UV Index:** `{cur.get('uvIndex', '—')}` · **Cloud Cover:** `{cur.get('cloudcover', '—')}%`\n"
+                f"**Visibility:** `{cur.get('visibility', '—')} km` · **Pressure:** `{cur.get('pressure', '—')} hPa`\n"
+                f"**Sunrise:** `{astro.get('sunrise', '—')}` · **Sunset:** `{astro.get('sunset', '—')}`"
+            )
+
+        b_cur = discord.ui.Button(
+            label="Current",
+            style=discord.ButtonStyle.primary if self.tab == "current" else discord.ButtonStyle.secondary,
+        )
+        b_for = discord.ui.Button(
+            label="3-Day",
+            style=discord.ButtonStyle.primary if self.tab == "forecast" else discord.ButtonStyle.secondary,
+        )
+        b_det = discord.ui.Button(
+            label="Details",
+            style=discord.ButtonStyle.primary if self.tab == "details" else discord.ButtonStyle.secondary,
+        )
+        b_cur.callback = self._switch("current")  # type: ignore[method-assign]
+        b_for.callback = self._switch("forecast")  # type: ignore[method-assign]
+        b_det.callback = self._switch("details")  # type: ignore[method-assign]
+
+        self.add_item(
+            discord.ui.Container(
+                discord.ui.TextDisplay(f"### Weather — {self.city_title}"),
+                discord.ui.TextDisplay(body),
+                discord.ui.ActionRow(b_cur, b_for, b_det),
+                discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
+                discord.ui.TextDisplay(watermark_line("wttr.in")),
+                accent_color=COLOR_BASE,
+            )
+        )
+
+    def _switch(self, tab: str):
+        async def _cb(interaction: discord.Interaction) -> None:
+            self.tab = tab
+            self._build()
+            await interaction.response.edit_message(view=self)
+
+        return _cb
+
+
+class _DefineView(discord.ui.LayoutView):
+    def __init__(self, word: str, entry: dict[str, Any]) -> None:
+        super().__init__(timeout=180)
+        self.word = word
+        self.entry = entry
+        self.tab = "defs"  # defs | extra
+        self._build()
+
+    def _build(self) -> None:
+        self.clear_items()
+        phonetic = self.entry.get("phonetic") or ""
+        audio_url = next(
+            (p.get("audio") for p in (self.entry.get("phonetics") or []) if p.get("audio")),
+            None,
+        )
+
+        if self.tab == "defs":
+            blocks: list[str] = []
+            for meaning in self.entry.get("meanings", [])[:3]:
+                pos = meaning.get("partOfSpeech", "")
+                for d in meaning.get("definitions", [])[:2]:
+                    blocks.append(f"**{pos}** — {d.get('definition', '')}")
+            body = trunc("\n".join(blocks) or "No definitions.", 3000)
+        else:
+            examples: list[str] = []
+            syns: list[str] = []
+            for meaning in self.entry.get("meanings", [])[:3]:
+                syns.extend(meaning.get("synonyms") or [])
+                for d in meaning.get("definitions", []):
+                    if d.get("example") and len(examples) < 3:
+                        examples.append(f"• *\"{d['example']}\"*")
+            parts: list[str] = []
+            if examples:
+                parts.append("**Examples**\n" + "\n".join(examples))
+            if syns:
+                dedup = list(dict.fromkeys(syns))[:10]
+                parts.append("**Synonyms**\n" + ", ".join(f"`{s}`" for s in dedup))
+            body = "\n\n".join(parts) or "No examples or synonyms available."
+
+        b_def = discord.ui.Button(
+            label="Definitions",
+            style=discord.ButtonStyle.primary if self.tab == "defs" else discord.ButtonStyle.secondary,
+        )
+        b_ext = discord.ui.Button(
+            label="Examples & Synonyms",
+            style=discord.ButtonStyle.primary if self.tab == "extra" else discord.ButtonStyle.secondary,
+        )
+        b_def.callback = self._switch("defs")  # type: ignore[method-assign]
+        b_ext.callback = self._switch("extra")  # type: ignore[method-assign]
+        row = discord.ui.ActionRow(b_def, b_ext)
+        if audio_url:
+            row.add_item(discord.ui.Button(label="Audio", url=audio_url))
+
+        title = f"{self.entry.get('word', self.word)} {phonetic}".strip()
+        self.add_item(
+            discord.ui.Container(
+                discord.ui.TextDisplay(f"### {title}"),
+                discord.ui.TextDisplay(body),
+                row,
+                discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
+                discord.ui.TextDisplay(watermark_line("dictionaryapi.dev")),
+                accent_color=COLOR_BASE,
+            )
+        )
+
+    def _switch(self, tab: str):
+        async def _cb(interaction: discord.Interaction) -> None:
+            self.tab = tab
+            self._build()
+            await interaction.response.edit_message(view=self)
+
+        return _cb
+
+
 @app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 class UtilityCog(commands.GroupCog, group_name="util", group_description="Core utilities & tools"):
@@ -445,29 +593,20 @@ class UtilityCog(commands.GroupCog, group_name="util", group_description="Core u
         raw = await self.bot.web.get_bytes(url)
         await interaction.followup.send(file=discord.File(io.BytesIO(raw), filename="qr.png"))
 
-    @app_commands.command(name="weather", description="Live weather for a city")
+    @app_commands.command(name="weather", description="Live weather with interactive 3-day forecast & details")
     async def weather(self, interaction: discord.Interaction, city: str) -> None:
         await interaction.response.defer()
         status, data = await self.bot.web.get_json(f"https://wttr.in/{quote(city)}", params={"format": "j1"})
         if status != 200 or not isinstance(data, dict) or not data.get("current_condition"):
-            await interaction.followup.send(embed=err_embed(f"Weather not found for `{city}`."), ephemeral=True)
+            await interaction.followup.send(view=cv2_err(f"Weather not found for `{city}`."), ephemeral=True)
             return
-        cur = data["current_condition"][0]
         area = (data.get("nearest_area") or [{}])[0]
         name = ((area.get("areaName") or [{}])[0]).get("value") or city
         country = ((area.get("country") or [{}])[0]).get("value") or ""
-        desc = ((cur.get("weatherDesc") or [{}])[0]).get("value") or "—"
-        lines = [
-            f"**Condition:** {desc}",
-            f"**Temp:** `{cur.get('temp_C')}°C` (`{cur.get('temp_F')}°F`) · Feels `{cur.get('FeelsLikeC')}°C`",
-            f"**Humidity:** `{cur.get('humidity')}%` · **Wind:** `{cur.get('windspeedKmph')} km/h`",
-        ]
         title = f"{name}, {country}".strip(", ")
-        await interaction.followup.send(
-            view=cv2_card(f"Weather — {title}", "\n".join(lines), color=COLOR_BASE, footer="wttr.in")
-        )
+        await interaction.followup.send(view=_WeatherView(title, data))
 
-    @app_commands.command(name="define", description="English dictionary definition")
+    @app_commands.command(name="define", description="English dictionary with examples, synonyms & audio")
     async def define(self, interaction: discord.Interaction, word: str) -> None:
         await interaction.response.defer()
         status, data = await self.bot.web.get_json(
@@ -476,18 +615,7 @@ class UtilityCog(commands.GroupCog, group_name="util", group_description="Core u
         if status != 200 or not isinstance(data, list) or not data:
             await interaction.followup.send(view=cv2_err(f"No definition found for `{word}`."), ephemeral=True)
             return
-        entry = data[0]
-        phonetic = entry.get("phonetic") or ""
-        blocks: list[str] = []
-        for meaning in entry.get("meanings", [])[:3]:
-            pos = meaning.get("partOfSpeech", "")
-            defs = meaning.get("definitions", [])[:2]
-            for d in defs:
-                blocks.append(f"**{pos}** — {d.get('definition', '')}")
-        title = f"{entry.get('word', word)} {phonetic}".strip()
-        await interaction.followup.send(
-            view=cv2_card(title, trunc("\n".join(blocks), 3400), color=COLOR_BASE, footer="dictionaryapi.dev")
-        )
+        await interaction.followup.send(view=_DefineView(word, data[0]))
 
     @app_commands.command(name="poll", description="Create an interactive CV2 poll using a modal form")
     async def poll(self, interaction: discord.Interaction) -> None:

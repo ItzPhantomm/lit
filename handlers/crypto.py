@@ -8,6 +8,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from core.brand import watermark_line
 from core.ui import COLOR_BASE, COLOR_OK, cv2_card, cv2_err
 
 if TYPE_CHECKING:
@@ -35,6 +36,112 @@ _COIN_ALIASES = {
 def _resolve_coin(raw: str) -> str:
     key = raw.strip().lower()
     return _COIN_ALIASES.get(key, key)
+
+
+class _CryptoPriceView(discord.ui.LayoutView):
+    def __init__(self, bot: LitBot, cid: str, cur: str, row: dict) -> None:
+        super().__init__(timeout=180)
+        self.bot = bot
+        self.cid = cid
+        self.cur = cur
+        self.row = row
+        self.details = None
+        self.expanded = False
+        self._build()
+
+    def _build(self) -> None:
+        self.clear_items()
+        price = self.row[self.cur]
+        chg = self.row.get(f"{self.cur}_24h_change")
+        mcap = self.row.get(f"{self.cur}_market_cap")
+        vol = self.row.get(f"{self.cur}_24h_vol")
+        color = COLOR_OK if isinstance(chg, (int, float)) and chg >= 0 else 0xE5484D
+        chg_str = f"`{chg:+.2f}%`" if isinstance(chg, (int, float)) else "`—`"
+        mcap_str = f"`{mcap:,.0f} {self.cur.upper()}`" if isinstance(mcap, (int, float)) else "`—`"
+        vol_str = f"`{vol:,.0f} {self.cur.upper()}`" if isinstance(vol, (int, float)) else "`—`"
+
+        items: list[discord.ui.Item] = [
+            discord.ui.TextDisplay(f"### {self.cid.replace('-', ' ').title()}  ·  {self.cur.upper()}"),
+            discord.ui.TextDisplay(f"**Price:** `{price:,.6g} {self.cur.upper()}`\n**24h Change:** {chg_str}"),
+            discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
+            discord.ui.TextDisplay(f"**Market Cap:** {mcap_str}\n**24h Volume:** {vol_str}"),
+        ]
+        if self.expanded and isinstance(self.details, dict):
+            md = self.details.get("market_data") or {}
+            hi = (md.get("high_24h") or {}).get(self.cur)
+            lo = (md.get("low_24h") or {}).get(self.cur)
+            ath = (md.get("ath") or {}).get(self.cur)
+            chg7 = md.get("price_change_percentage_7d")
+            rank = self.details.get("market_cap_rank") or "—"
+            supply = md.get("circulating_supply")
+            items.append(discord.ui.Separator(spacing=discord.SeparatorSpacing.small))
+            items.append(
+                discord.ui.TextDisplay(
+                    f"**Rank:** `#{rank}`  ·  **7d:** `{chg7:+.2f}%`" if isinstance(chg7, (int, float)) else f"**Rank:** `#{rank}`"
+                )
+            )
+            if hi is not None and lo is not None:
+                items.append(
+                    discord.ui.TextDisplay(
+                        f"**24h Range:** `{lo:,.6g}` → `{hi:,.6g}`\n"
+                        f"**ATH:** `{ath:,.6g}`" + (f"  ·  **Supply:** `{supply:,.0f}`" if isinstance(supply, (int, float)) else "")
+                    )
+                )
+
+        b_ref = discord.ui.Button(label="Refresh", style=discord.ButtonStyle.secondary)
+        b_det = discord.ui.Button(
+            label="Less Stats" if self.expanded else "More Stats",
+            style=discord.ButtonStyle.primary if self.expanded else discord.ButtonStyle.secondary,
+        )
+        b_ref.callback = self._on_refresh  # type: ignore[method-assign]
+        b_det.callback = self._on_details  # type: ignore[method-assign]
+
+        row = discord.ui.ActionRow(
+            b_ref,
+            b_det,
+            discord.ui.Button(label="CoinGecko", url=f"https://www.coingecko.com/en/coins/{self.cid}"),
+        )
+        items.extend(
+            [
+                row,
+                discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
+                discord.ui.TextDisplay(watermark_line("coingecko")),
+            ]
+        )
+        self.add_item(discord.ui.Container(*items, accent_color=color))
+
+    async def _on_refresh(self, interaction: discord.Interaction) -> None:
+        status, data = await self.bot.web.get_json(
+            "https://api.coingecko.com/api/v3/simple/price",
+            params={
+                "ids": self.cid,
+                "vs_currencies": self.cur,
+                "include_24hr_change": "true",
+                "include_market_cap": "true",
+                "include_24hr_vol": "true",
+            },
+        )
+        if status == 200 and isinstance(data, dict) and self.cid in data and self.cur in data[self.cid]:
+            self.row = data[self.cid]
+        self._build()
+        await interaction.response.edit_message(view=self)
+
+    async def _on_details(self, interaction: discord.Interaction) -> None:
+        self.expanded = not self.expanded
+        if self.expanded and self.details is None:
+            await interaction.response.defer()
+            st, d = await self.bot.web.get_json(
+                f"https://api.coingecko.com/api/v3/coins/{quote(self.cid)}",
+                params={"localization": "false", "tickers": "false", "community_data": "false", "developer_data": "false"},
+            )
+            if st == 200 and isinstance(d, dict):
+                self.details = d
+            self._build()
+            if interaction.message:
+                await interaction.followup.edit_message(message_id=interaction.message.id, view=self)
+            return
+        self._build()
+        await interaction.response.edit_message(view=self)
 
 
 @app_commands.allowed_installs(guilds=True, users=True)
@@ -67,24 +174,7 @@ class CryptoCog(commands.GroupCog, group_name="crypto", group_description="Crypt
             )
             return
 
-        row = data[cid]
-        price = row[cur]
-        chg = row.get(f"{cur}_24h_change")
-        mcap = row.get(f"{cur}_market_cap")
-        vol = row.get(f"{cur}_24h_vol")
-        color = COLOR_OK if isinstance(chg, (int, float)) and chg >= 0 else 0xE5484D
-        chg_str = f"`{chg:+.2f}%`" if isinstance(chg, (int, float)) else "`—`"
-        mcap_str = f"`{mcap:,.0f} {cur.upper()}`" if isinstance(mcap, (int, float)) else "`—`"
-        vol_str = f"`{vol:,.0f} {cur.upper()}`" if isinstance(vol, (int, float)) else "`—`"
-
-        view = cv2_card(
-            f"{cid.replace('-', ' ').title()}  ·  {cur.upper()}",
-            f"**Price:** `{price:,.6g} {cur.upper()}`\n**24h Change:** {chg_str}",
-            f"**Market Cap:** {mcap_str}\n**24h Volume:** {vol_str}",
-            color=color,
-            footer="coingecko",
-        )
-        await interaction.followup.send(view=view)
+        await interaction.followup.send(view=_CryptoPriceView(self.bot, cid, cur, data[cid]))
 
     @app_commands.command(name="convert", description="Convert crypto amount to fiat currency")
     async def convert(

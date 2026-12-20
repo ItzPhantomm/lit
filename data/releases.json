@@ -1,5 +1,16 @@
 [
   {
+    "version": "1.3.0",
+    "date": "2026-12-20",
+    "title": "Fast 320kbps Music & Interactive CV2 Views",
+    "changes": [
+      "Rebuilt /music with instant JioSaavn 320kbps CDN streams (yt-dlp fallback) & HD album art",
+      "Added interactive CV2 Audio Player with Lyrics, More/Less Info & Open buttons",
+      "Added tabbed CV2 views for /util weather (Current, 3-Day, Details) and /util define (Examples, Synonyms, Audio)",
+      "Added Refresh and More Stats (ATH, 7d, 24h range, rank) buttons to /crypto price"
+    ]
+  },
+  {
     "version": "1.2.0",
     "date": "2026-12-20",
     "title": "Transparent CV2, Token Manager, Music & Polls",

@@ -8,7 +8,7 @@ _OWNER_NAME_BIN = b"ylemn"
 _BOT_NAME_BIN = b"lit"
 _WATERMARK_BIN = b"-# made by [ylemn](https://discord.com/users/1449235608022286347)"
 _PROFILE_URL_BIN = b"https://discord.com/users/1449235608022286347"
-_VERSION_BIN = b"1.2.0"
+_VERSION_BIN = b"1.3.0"
 
 _INTEGRITY_DIGEST = hashlib.sha256(
     b"|".join((_OWNER_ID_BIN, _OWNER_NAME_BIN, _BOT_NAME_BIN, _WATERMARK_BIN, _PROFILE_URL_BIN))
