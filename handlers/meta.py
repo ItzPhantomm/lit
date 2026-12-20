@@ -144,9 +144,19 @@ class MetaCog(commands.Cog):
             f"https://discord.com/oauth2/authorize?client_id={app_id}"
             f"&integration_type=1&scope=applications.commands"
         )
+        guild_perms = discord.Permissions(
+            view_channel=True,
+            send_messages=True,
+            send_messages_in_threads=True,
+            embed_links=True,
+            attach_files=True,
+            read_message_history=True,
+            use_external_emojis=True,
+            use_external_stickers=True,
+        ).value
         guild_install_url = (
             f"https://discord.com/oauth2/authorize?client_id={app_id}"
-            f"&integration_type=0&scope=applications.commands"
+            f"&integration_type=0&scope=bot%20applications.commands&permissions={guild_perms}"
         )
         bot_name = self.bot.user.name if self.bot.user else BOT_NAME
         thumb = self.bot.user.display_avatar.with_size(256).url if self.bot.user else None
