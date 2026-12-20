@@ -33,6 +33,7 @@ HANDLERS = (
     "handlers.osint",
     "handlers.vault",
     "handlers.account",
+    "handlers.feedback",
     "handlers.meta",
     "handlers.context",
 )

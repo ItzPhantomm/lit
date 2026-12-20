@@ -78,6 +78,19 @@ CREATE TABLE IF NOT EXISTS welcomed_users (
     user_id INTEGER PRIMARY KEY,
     welcomed_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS feedback_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    details TEXT NOT NULL,
+    allow_dm INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'pending',
+    reviewer_note TEXT,
+    message_id INTEGER,
+    created_at INTEGER NOT NULL
+);
 """
 
 
@@ -383,4 +396,28 @@ class Database:
 
     async def unmark_welcomed(self, user_id: int) -> None:
         await self.conn.execute("DELETE FROM welcomed_users WHERE user_id = ?", (user_id,))
+        await self.conn.commit()
+
+    # --- Feedback & Suggestions ---
+
+    async def add_feedback(
+        self, user_id: int, kind: str, title: str, details: str, allow_dm: bool = True
+    ) -> int:
+        cur = await self.conn.execute(
+            """
+            INSERT INTO feedback_items (user_id, kind, title, details, allow_dm, status, created_at)
+            VALUES (?, ?, ?, ?, ?, 'pending', ?)
+            """,
+            (user_id, kind, title, details, int(allow_dm), int(time.time())),
+        )
+        await self.conn.commit()
+        return int(cur.lastrowid or 0)
+
+    async def set_feedback_status(
+        self, item_id: int, status: str, note: str | None = None
+    ) -> None:
+        await self.conn.execute(
+            "UPDATE feedback_items SET status = ?, reviewer_note = ? WHERE id = ?",
+            (status, note, item_id),
+        )
         await self.conn.commit()
