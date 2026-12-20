@@ -191,7 +191,6 @@ class _AboutMeView(discord.ui.LayoutView):
 
         links = discord.ui.ActionRow(
             discord.ui.Button(label="GitHub", url="https://github.com/ItzPhantomm/lit"),
-            discord.ui.Button(label=f"by {OWNER_NAME}", url=PROFILE_URL),
         )
         if app_id:
             links.add_item(
@@ -217,12 +216,12 @@ class _AboutMeView(discord.ui.LayoutView):
                 discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
                 discord.ui.TextDisplay(body),
                 discord.ui.ActionRow(b_ov, b_ft, b_sy),
-                links,
                 discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
                 discord.ui.TextDisplay(watermark_line("always here for yappers")),
                 accent_color=COLOR_BASE,
             )
         )
+        self.add_item(links)
 
     def _switch(self, tab: str):
         async def _cb(interaction: discord.Interaction) -> None:
