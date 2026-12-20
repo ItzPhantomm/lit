@@ -12,7 +12,12 @@ from core.updater import RELEASES_PATH, load_releases, publish_release
 log = logging.getLogger("lit.api")
 
 
-def build_app(*, api_key: str = "", releases_path: Path = RELEASES_PATH) -> web.Application:
+def build_app(
+    *,
+    api_key: str = "",
+    releases_path: Path = RELEASES_PATH,
+    on_discord_event: Any | None = None,
+) -> web.Application:
     app = web.Application()
 
     async def health(_req: web.Request) -> web.Response:
@@ -64,10 +69,27 @@ def build_app(*, api_key: str = "", releases_path: Path = RELEASES_PATH) -> web.
         log.info("Published release v%s", entry["version"])
         return web.json_response(entry, status=201)
 
+    async def discord_events(req: web.Request) -> web.Response:
+        try:
+            body: dict[str, Any] = await req.json()
+        except Exception:
+            return web.json_response({"error": "Invalid JSON"}, status=400)
+        # Discord Webhook PING handshake
+        if body.get("type") == 0:
+            return web.Response(status=204)
+        ev = body.get("event") or {}
+        ev_type = ev.get("type")
+        ev_data = ev.get("data") or {}
+        user_id_raw = (ev_data.get("user") or {}).get("id")
+        if on_discord_event and user_id_raw and ev_type in ("APPLICATION_AUTHORIZED", "APPLICATION_DEAUTHORIZED"):
+            await on_discord_event(ev_type, int(user_id_raw))
+        return web.Response(status=204)
+
     app.router.add_get("/api/health", health)
     app.router.add_get("/api/version", version)
     app.router.add_get("/api/changelog", changelog)
     app.router.add_post("/api/releases", create_release)
+    app.router.add_post("/api/discord-events", discord_events)
     return app
 
 
@@ -77,8 +99,9 @@ async def start_api_server(
     *,
     api_key: str = "",
     releases_path: Path = RELEASES_PATH,
+    on_discord_event: Any | None = None,
 ) -> web.AppRunner:
-    app = build_app(api_key=api_key, releases_path=releases_path)
+    app = build_app(api_key=api_key, releases_path=releases_path, on_discord_event=on_discord_event)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, host, port)

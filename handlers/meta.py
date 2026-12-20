@@ -167,6 +167,8 @@ class MetaCog(commands.Cog):
             read_message_history=True,
             use_external_emojis=True,
             use_external_stickers=True,
+            connect=True,
+            speak=True,
         ).value
         guild_install_url = (
             f"https://discord.com/oauth2/authorize?client_id={app_id}"

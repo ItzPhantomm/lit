@@ -15,6 +15,7 @@ from core.brand import BOT_NAME, OWNER_ID, OWNER_NAME, verify_brand_integrity
 from core.http import HttpClient
 from core.ui import err_embed
 from core.updater import current_version
+from core.welcome import build_goodbye_view, build_welcome_view
 from database.db import Database
 
 log = logging.getLogger("lit.bot")
@@ -92,6 +93,7 @@ class LitBot(commands.Bot):
         self.db = db or Database(config.db_path)
         self.web = web or HttpClient()
         self.synced_count = 0
+        self.command_ids: dict[str, int] = {}
         self._banner_printed = False
         self._boot_t0 = time.perf_counter()
         self._api_runner = None
@@ -115,11 +117,22 @@ class LitBot(commands.Bot):
         ok_brand = verify_brand_integrity()
         _step("integrity", "binary brand verified" if ok_brand else "brand mismatch!", ok=ok_brand)
 
+        async def _handle_discord_event(ev_type: str, user_id: int) -> None:
+            try:
+                user = self.get_user(user_id) or await self.fetch_user(user_id)
+            except discord.HTTPException:
+                return
+            if ev_type == "APPLICATION_AUTHORIZED":
+                await self._send_welcome_dm(user)
+            elif ev_type == "APPLICATION_DEAUTHORIZED":
+                await self._send_goodbye_dm(user)
+
         try:
             self._api_runner = await start_api_server(
                 self.config.update_api_host,
                 self.config.update_api_port,
                 api_key=self.config.update_api_key,
+                on_discord_event=_handle_discord_event,
             )
             _step("update api", f"http://{self.config.update_api_host}:{self.config.update_api_port}")
         except OSError as exc:
@@ -131,6 +144,7 @@ class LitBot(commands.Bot):
 
         synced = await self.tree.sync()
         self.synced_count = len(synced)
+        self.command_ids = {c.name: c.id for c in synced}
         _step("commands", f"{self.synced_count} global synced · user + guild install")
         _step("gateway", "connecting to discord...", ok=False)
 
@@ -167,6 +181,41 @@ class LitBot(commands.Bot):
             flush=True,
         )
 
+    async def _send_welcome_dm(self, user: discord.User | discord.Member) -> None:
+        if user.bot or await self.db.has_welcomed(user.id):
+            return
+        await self.db.mark_welcomed(user.id)
+        try:
+            await user.send(view=build_welcome_view(self))
+        except discord.HTTPException:
+            pass
+
+    async def _send_goodbye_dm(self, user: discord.User | discord.Member) -> None:
+        if user.bot:
+            return
+        await self.db.unmark_welcomed(user.id)
+        try:
+            await user.send(view=build_goodbye_view(self))
+        except discord.HTTPException:
+            pass
+
+    async def on_guild_join(self, guild: discord.Guild) -> None:
+        target: discord.User | discord.Member | None = guild.owner
+        if guild.me and guild.me.guild_permissions.view_audit_log:
+            try:
+                async for entry in guild.audit_log(limit=1, action=discord.AuditLogAction.bot_add):
+                    if entry.target and entry.target.id == guild.me.id and entry.user:
+                        target = entry.user
+                        break
+            except discord.HTTPException:
+                pass
+        if target:
+            await self._send_welcome_dm(target)
+
+    async def on_guild_remove(self, guild: discord.Guild) -> None:
+        if guild.owner:
+            await self._send_goodbye_dm(guild.owner)
+
     async def on_app_command_completion(
         self, interaction: discord.Interaction, command: app_commands.Command | app_commands.ContextMenu
     ) -> None:
@@ -177,6 +226,8 @@ class LitBot(commands.Bot):
             f"  {_DIM}{now}{_RST}  {_EMERALD}●{_RST}  {_CYAN}{prefix}{name:<18}{_RST} {_DIM}{interaction.user}{_RST}",
             flush=True,
         )
+        # First-time welcome DM for user-installed users (without webhook requirement)
+        self.loop.create_task(self._send_welcome_dm(interaction.user))
 
     async def close(self) -> None:
         if self._api_runner is not None:

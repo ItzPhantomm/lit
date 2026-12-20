@@ -73,6 +73,11 @@ CREATE TABLE IF NOT EXISTS user_tokens (
     added_at INTEGER NOT NULL,
     last_verified INTEGER
 );
+
+CREATE TABLE IF NOT EXISTS welcomed_users (
+    user_id INTEGER PRIMARY KEY,
+    welcomed_at INTEGER NOT NULL
+);
 """
 
 
@@ -360,3 +365,22 @@ class Database:
         cur = await self.conn.execute("DELETE FROM user_tokens WHERE user_id = ?", (user_id,))
         await self.conn.commit()
         return cur.rowcount > 0
+
+    # --- Welcome DM Tracking ---
+
+    async def has_welcomed(self, user_id: int) -> bool:
+        async with self.conn.execute(
+            "SELECT 1 FROM welcomed_users WHERE user_id = ?", (user_id,)
+        ) as cur:
+            return (await cur.fetchone()) is not None
+
+    async def mark_welcomed(self, user_id: int) -> None:
+        await self.conn.execute(
+            "INSERT OR IGNORE INTO welcomed_users (user_id, welcomed_at) VALUES (?, ?)",
+            (user_id, int(time.time())),
+        )
+        await self.conn.commit()
+
+    async def unmark_welcomed(self, user_id: int) -> None:
+        await self.conn.execute("DELETE FROM welcomed_users WHERE user_id = ?", (user_id,))
+        await self.conn.commit()

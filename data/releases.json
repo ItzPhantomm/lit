@@ -1,5 +1,16 @@
 [
   {
+    "version": "1.4.0",
+    "date": "2026-12-20",
+    "title": "Voice music, synced lyrics, audio FX & welcome DMs",
+    "changes": [
+      "Joins your voice channel and plays music right in the server (with queue, pause, skip & stop)",
+      "Live synced lyrics in the same player card (2 past, current highlighted, 2 upcoming) plus Full Lyrics toggle",
+      "Added Audio FX modal (Bass Boost, Nightcore, Slowed + Reverb, Vaporwave, 8D, Vocal Clarity, Echo, Volume)",
+      "Warm welcome and goodbye DMs when you add or remove lit (with clickable quickstart commands)"
+    ]
+  },
+  {
     "version": "1.3.0",
     "date": "2026-12-20",
     "title": "Fast music & interactive cards",
